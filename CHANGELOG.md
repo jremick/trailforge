@@ -5,6 +5,21 @@ All notable changes to **TrailForge** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-11-29
+
+Navigation UX feature release (publishing `:v1.6.0`, `:v1.6`, and `:latest` multi-arch `linux/amd64` + `linux/arm64` GHCR images) introducing a **live GPS "My Location" button, pulsing blue position dot, directional heading pointer, and meter-scaled accuracy circle** directly in the map toolbar for both web PWA and native Capacitor shells, across `581` passing automated offline tests (`362` Python/PostGIS + `219` Vitest).
+
+### Added
+- **Live GPS Locate Button & Follow Mode (`web/src/main.ts`, `web/src/locationHelpers.ts`, `web/src/icons.ts`, `web/src/styles.css`):** Added a crosshair-dot Locate button inside the floating map navigation controls (`+`, `−`, `N`, `Locate`, `Share`) with explicit `idle`, `locating`, `following`, and `located` states, accessible `aria-pressed` / `aria-busy` / `aria-label` updates, and WCAG AA contrast across both Alpine Dark and Daylight Topo themes (`38×38 px` touch targets on coarse pointers, reduced-motion safe). Clicking locates and smoothly flies to the user's GPS position (`zoom ≥ 14.5` without zooming out if closer), tracks live movement (`≥ 2 m` jitter filter), automatically transitions to `located` when the user manually pans or jumps to a preset/search/track, and cleanly stops watching on toggle-off or account sign-out while keeping live GPS coordinates out of passive URL history.
+- **Pulsing Blue GPS Dot, Heading Pointer & Accuracy Ring (`web/src/map.ts`, `web/src/style.ts`, `web/src/style/trailLayers.ts`):** Added a geographically scaled meter-radius GeoJSON accuracy halo (`tf-user-location-accuracy-fill` / `-outline`) paired with a pulsing azure blue GPS dot marker (`[data-role="user-location-dot"]`), speed-gated directional heading pointer (`≥ 0.8 m/s`, compensated for map bearing), click-to-recenter interaction, hover popup (`±accuracy`, elevation), and automatic pointer pass-through during pin/report coordinate picking.
+- **Foreground Native & Browser Geolocation Bridge (`web/src/native/bridge.ts`, `web/src/locationHelpers.test.ts`, `web/src/native/bridge.test.ts`, `web/src/style.test.ts`):** Added `startForegroundLocationWatch()` routing native Capacitor shells to foreground `Geolocation.watchPosition` (without starting a background trip-recording service notification) and web browsers to `navigator.geolocation.watchPosition`, with structured error classification (`permission_denied`, `insecure_context` HTTPS guidance, `timeout`, `position_unavailable`, `unsupported`) and resilient valley-dropout handling.
+
+### Verification Metrics (`v1.6.0`)
+- **Offline CI Tests:** `581` automated offline tests passing (`362` Python/PostGIS unit, integration, migration, MCP, OAuth 2.1, community-trust, privacy & sharded pack tests + `219` Vitest web tests across 23 files; `0` failures, `0` high/critical npm CVEs via `npm audit`).
+- **Schema & Packaging:** Zero schema migration required from `v1.5.1` (remains at Alembic revision `0013_community_contributor_trust`); `web/Dockerfile` unprivileged Nginx production build, `uv lock --check`, and live Playwright desktop (`1280×800`) + mobile (`390×844`) browser E2E checks passed across Alpine Dark and Daylight Topo themes.
+
+---
+
 ## [1.5.1] - 2026-11-29
 
 Security, trust, and offline-reliability release (publishing `:v1.5.1`, `:v1.5`, and `:latest` multi-arch `linux/amd64` + `linux/arm64` GHCR images) introducing **operator-attested community contributor trust** for public grades, hazard vote resolution, and off-network overlays, **session-bound OAuth authorization codes** invalidated on logout, **strict `'self'`-only Cloudflare Pages script execution**, **per-client download rate limiting behind trusted reverse proxies**, and **atomic offline pack update staging** so failed refreshes never destroy an installed pack, across `576` passing automated offline tests (`362` Python/PostGIS + `214` Vitest).
