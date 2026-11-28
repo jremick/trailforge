@@ -86,6 +86,7 @@ def _create_sqlite_ai_auth_schema(engine: Engine) -> None:
     ddl_statements = (
         """
         CREATE TABLE users (
+            community_trusted_at DATETIME,
             id CHAR(32) PRIMARY KEY,
             email TEXT NOT NULL UNIQUE,
             display_name TEXT NOT NULL,
@@ -1526,6 +1527,42 @@ def test_oauth_pending_codes_do_not_survive_logout(sqlite_db: Session) -> None:
         assert rotated.status_code == 200
         assert rotated.json()["refresh_token"] != refresh_request["refresh_token"]
         assert rotated.json()["scope"] == SCOPE_READ
+
+
+def test_issue_authorization_code_rejects_concurrent_token_version_bump(sqlite_db: Session) -> None:
+    user = _create_user(sqlite_db)
+    verifier = "TrailForge_Stale_Version_Verifier_ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    redirect_uri = "https://oauth-client.example.test/callback"
+    registration = register_oauth_client(
+        sqlite_db,
+        client_name="Concurrent Logout OAuth Fixture",
+        redirect_uris=[redirect_uri],
+        grant_types=["authorization_code", "refresh_token"],
+    )
+    params = validate_authorize_request(
+        sqlite_db,
+        client_id=registration.client.client_id,
+        redirect_uri=redirect_uri,
+        response_type="code",
+        scope=SCOPE_READ,
+        code_challenge=compute_pkce_s256(verifier),
+        code_challenge_method="S256",
+    )
+    # Simulate another session incrementing token_version after auth loaded `user`
+    sqlite_db.execute(
+        sa.update(User)
+        .where(User.id == user.id)
+        .values(token_version=User.token_version + 1)
+        .execution_options(synchronize_session=False)
+    )
+    sqlite_db.commit()
+    assert user.token_version == 1
+
+    with pytest.raises(OAuthError) as exc_info:
+        issue_authorization_code(sqlite_db, params=params, user=user)
+    assert exc_info.value.error == "access_denied"
+    assert exc_info.value.status_code == 403
+    assert sqlite_db.scalars(select(OAuthAuthorizationCode)).all() == []
 
 
 @pytest.mark.integration
