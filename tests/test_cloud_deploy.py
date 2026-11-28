@@ -318,7 +318,7 @@ def test_railway_and_cloudflare_docs_completeness_and_privacy_hygiene() -> None:
         assert var in railway_env, f"env.railway.example missing {var!r}"
     assert "TRAILFORGE_R2_ENDPOINT_URL" in railway_env_text
 
-    # Cloudflare WAF + Cache + Analytics recipe checks
+    # Cloudflare WAF + Cache + Traffic Metrics recipe checks
     for token in (
         "/api/auth/",
         "/api/trips/",
@@ -336,9 +336,12 @@ def test_railway_and_cloudflare_docs_completeness_and_privacy_hygiene() -> None:
         "X-TrailForge-Origin-Secret",
         "TRAILFORGE_ORIGIN_SHARED_SECRET",
         "TRAILFORGE_ENABLE_DOCS",
-        "Cloudflare Web Analytics",
+        "script-src 'self'",
+        "HTTP Traffic",
+        "Keep automatic Cloudflare Web Analytics injection disabled",
     ):
         assert token in waf_rules, f"deploy/cloudflare/waf-rules.md missing {token!r}"
+    assert "Enable Web Analytics" not in waf_rules
 
     # Strict privacy & repo hygiene scan across all owned deploy assets
     forbidden_patterns = (
