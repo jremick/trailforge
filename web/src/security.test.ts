@@ -356,15 +356,28 @@ describe("M-3: Security headers & CSP in Cloudflare Pages _headers and Nginx", (
     );
     expect(content).toContain("Strict-Transport-Security:");
 
-    const rules = content.trim().split(/\r?\n\s*\r?\n/).map((block) =>
-      block.split(/\r?\n/).map((line) => line.trim()).filter((line) => !line.startsWith("#"))
+    const rules: Array<{ route: string; headers: string[] }> = [];
+    for (const rawLine of content.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      if (!/^\s/.test(rawLine)) {
+        rules.push({ route: trimmed, headers: [] });
+      } else {
+        const current = rules.at(-1);
+        expect(current).toBeDefined();
+        current?.headers.push(trimmed);
+      }
+    }
+    const wildcardRule = rules.find((rule) => rule.route === "/*");
+    const cspLine = wildcardRule?.headers.find((line) =>
+      line.startsWith("Content-Security-Policy:")
     );
-    const wildcardRule = rules.find(([route]) => route === "/*");
-    const cspLine = wildcardRule?.find((line) => line.startsWith("Content-Security-Policy:"));
     expect(cspLine).toBeDefined();
-    expect(rules.flat().filter((line) =>
-      /^(?:!\s*)?content-security-policy(?:\s*:|$)/i.test(line)
-    )).toEqual([cspLine]);
+    expect(
+      rules
+        .flatMap((rule) => rule.headers)
+        .filter((line) => /^(?:!\s*)?content-security-policy(?:\s*:|$)/i.test(line))
+    ).toEqual([cspLine]);
 
     const scriptDirectives = (cspLine ?? "")
       .slice("Content-Security-Policy:".length)
