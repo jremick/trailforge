@@ -5,6 +5,31 @@ All notable changes to **TrailForge** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-11-29
+
+Security, trust, and offline-reliability release (publishing `:v1.5.1`, `:v1.5`, and `:latest` multi-arch `linux/amd64` + `linux/arm64` GHCR images) introducing **operator-attested community contributor trust** for public grades, hazard vote resolution, and off-network overlays, **session-bound OAuth authorization codes** invalidated on logout, **strict `'self'`-only Cloudflare Pages script execution**, **per-client download rate limiting behind trusted reverse proxies**, and **atomic offline pack update staging** so failed refreshes never destroy an installed pack, across `576` passing automated offline tests (`362` Python/PostGIS + `214` Vitest).
+
+### Added
+- **Operator-Attested Community Contributor Trust (`src/trailforge/auth/community_trust.py`, `src/trailforge/auth/cli.py`, `migrations/versions/0013_community_contributor_trust.py`, `docs/COMMUNITY_PRIVACY.md`):** Added `users.community_trusted_at` and the `python -m trailforge.auth.cli community-trust grant|revoke` operator commands. Public live segment grades (`live_v3`), corroborated off-network overlays (`GET /api/telemetry/unmapped`), and hazard vote refresh/resolution now require fresh consenting evidence submitted by active accounts during their current attestation window. Revocation or suspension withdraws influence, refreshes affected grades, and invalidates live packs in one transaction (falling back to clearing materialized community grades if a retained privacy key is missing).
+- **Trusted Proxy Download Rate-Limiting Profiles (`web/nginx-ingress.sh`, `web/nginx.conf`, `deploy/download-socket-compose.override.yml`, `deploy/traefik-compose.override.yml`, `deploy/README.md`):** Added explicit Unix-socket and Traefik reserved-IP ingress overrides (`TRAILFORGE_NGINX_PROXY_SOCKET`, `TRAILFORGE_NGINX_TRUSTED_PROXY_IP`, `TRAILFORGE_TRAEFIK_PROXY_IP`, `TRAILFORGE_PROXY_SOCKET_DIR`) so per-client Nginx download limits evaluate the real client IP behind Caddy, Tailscale Serve, or Traefik without trusting spoofable client headers.
+
+### Security
+- **Invalidate Outstanding OAuth 2.1 Authorization Codes on Logout (`src/trailforge/auth/oauth.py`, `migrations/versions/0012_oauth_code_session_version.py`, `tests/test_ai_auth_oauth.py`):** Bound issued OAuth authorization codes to `users.token_version` (`oauth_authorization_codes.user_token_version`) and serialized code/token minting against account-level logout, suspension, and disconnect mutations so pending codes from an ended session can no longer be exchanged for fresh tokens.
+- **Restrict Cloudflare Pages Script Execution to App Origin (`web/public/_headers`, `deploy/cloudflare/waf-rules.md`, `web/src/security.test.ts`, `tests/test_cloud_deploy.py`):** Removed `https://static.cloudflareinsights.com` from `script-src` in `web/public/_headers` (enforcing `script-src 'self'`), updated Cloudflare analytics guidance to use server-side HTTP Traffic metrics instead of injected beacon scripts, and parsed `_headers` route rules by indentation in security tests.
+
+### Fixed
+- **Preserve Installed Offline Packs When Updates Fail (`web/src/offline/packStore.ts`, `web/src/components/packsPanel.ts`, `web/public/sw.js`, `web/src/offline/offline.test.ts`):** Staged pack refreshes under versioned Cache Storage keys with atomic promotion and fallback cleanup so interrupted or failed downloads preserve the previously installed working pack on disk; bumped the service worker shell cache to `trailforge-shell-v5`.
+- **Offline Pack Warning Integrity & Retired Policy Enforcement (`src/trailforge/api/tracks.py`, `src/trailforge/packs/builder.py`, `src/trailforge/reports/queries.py`, `src/trailforge/mcp/tools.py`):** Preserved vote-resolved hazard warnings in both `sharded_v2` and `inline_v1` offline pack snapshots (`include_vote_assessment=False`), normalized mixed naive/aware report timestamps to UTC before decay/expiry comparison, isolated the vote assessment `LATERAL` join with an explicit `voter` alias, and withheld retired `static_v1` / `live_v2` or invalidated `live_v3` packs from API and MCP catalogs.
+
+### Upgrade Notes (`v1.5.0` → `v1.5.1`)
+- **Alembic Migrations (`0012`, `0013`):** Drain older API, worker, and pack publisher processes before running `alembic upgrade head` (revisions `0012_oauth_code_session_version` and `0013_community_contributor_trust`). Revision `0013` resets pre-attestation live segment grades to terrain/weather baselines and reopens reports previously cleared solely by votes; follow [`docs/COMMUNITY_PRIVACY.md`](docs/COMMUNITY_PRIVACY.md) to attest contributors, rebuild regional packs under `static_v2`, and purge retired `static_v1` CDN objects.
+
+### Verification Metrics (`v1.5.1`)
+- **Offline CI Tests:** `576` automated offline tests passing (`362` Python/PostGIS unit, integration, migration, MCP, OAuth 2.1, community-trust, privacy & sharded pack tests + `214` Vitest web tests across 22 files; `0` failures, `0` Python CVEs via `pip-audit`, `0` high/critical npm CVEs via `npm audit`).
+- **Schema & Packaging:** `alembic upgrade head` verified end-to-end (`0001` → `0013_community_contributor_trust`); `web` production bundle + SEP-1865 MCP App bundle + `uv lock --check` verified cleanly.
+
+---
+
 ## [1.5.0] - 2026-11-28
 
 UI/UX and information-architecture feature release (publishing `:v1.5.0`, `:v1.5`, and `:latest` multi-arch `linux/amd64` + `linux/arm64` GHCR images) introducing the **Daylight Topo** outdoor light theme alongside refined **Alpine Dark** night-cab styling, **mobile draggable bottom sheets** across all drawers, a **grouped layer sidebar with opt-in reordering**, a **3-tab Track Inspector** with unified Grade + Rig Suitability decision card, **mobile viewport rescue** (`63.4% → 85.0%` visible map area at `390×844`), **unified SVG iconography**, **plain-text closure sanitization**, and a **GitHub source link** in the attribution footer across `549` passing automated offline tests (`344` Python/PostGIS + `205` Vitest).
