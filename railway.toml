@@ -1,8 +1,10 @@
-# TrailForge Railway Config-as-Code (API service default)
-# Reference: https://docs.railway.com/reference/config-as-code
+# TrailForge Railway Legacy Config-as-Code (API service default)
+# Note: Railway deprecated legacy railway.toml Config-as-Code on 2026-12-01.
+# For new or migrated projects, copy deploy/railway/railway.ts.example to
+# .railway/railway.ts and manage via `railway config plan` / `railway config apply`.
 # Full Railway + Cloudflare playbook: deploy/railway/README.md
 #
-# Note: The companion `worker` service uses the same Dockerfile/image with a
+# Companion `worker` service uses the same Dockerfile/image with a
 # service-level custom start command: `python -m trailforge.worker.main`
 
 "$schema" = "https://railway.com/railway.schema.json"
@@ -12,7 +14,8 @@ builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
 
 [deploy]
-startCommand = "sh -c 'alembic upgrade head && exec uvicorn trailforge.api.main:app --host 0.0.0.0 --port ${PORT:-8000}'"
+preDeployCommand = ["alembic upgrade head"]
+startCommand = "sh -c 'exec uvicorn trailforge.api.main:app --host 0.0.0.0 --port ${PORT:-8000}'"
 healthcheckPath = "/api/health"
 healthcheckTimeout = 120
 restartPolicyType = "ON_FAILURE"

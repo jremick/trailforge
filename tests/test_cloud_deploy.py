@@ -39,6 +39,7 @@ HARDENING_ENV_VARS = (
 
 CLOUD_DEPLOY_FILES = (
     "railway.toml",
+    "deploy/railway/railway.ts.example",
     "deploy/railway/README.md",
     "deploy/railway/env.railway.example",
     "deploy/cloudflare/r2-cors.json",
@@ -86,8 +87,10 @@ def test_railway_toml_valid_and_binds_dynamic_port() -> None:
     assert build["dockerfilePath"] == "Dockerfile"
 
     deploy = cfg["deploy"]
+    pre_deploy = deploy["preDeployCommand"]
+    assert isinstance(pre_deploy, list) and any("alembic upgrade head" in cmd for cmd in pre_deploy)
     start_cmd = deploy["startCommand"]
-    assert "alembic upgrade head" in start_cmd
+    assert "alembic upgrade head" not in start_cmd
     assert "uvicorn trailforge.api.main:app" in start_cmd
     assert "--host 0.0.0.0" in start_cmd
     assert "${PORT:-8000}" in start_cmd
@@ -96,6 +99,14 @@ def test_railway_toml_valid_and_binds_dynamic_port() -> None:
     assert deploy["healthcheckTimeout"] == 120
     assert deploy["restartPolicyType"] == "ON_FAILURE"
     assert deploy["restartPolicyMaxRetries"] == 5
+
+    iac_path = REPO_ROOT / "deploy" / "railway" / "railway.ts.example"
+    assert iac_path.is_file(), "Missing deploy/railway/railway.ts.example"
+    iac_text = iac_path.read_text(encoding="utf-8")
+    assert "defineRailway" in iac_text
+    assert "preDeploy:" in iac_text
+    assert "alembic upgrade head" in iac_text
+    assert 'healthcheckPath: "/api/health"' in iac_text
 
 
 @requires_repo_checkout
@@ -288,6 +299,8 @@ def test_railway_and_cloudflare_docs_completeness_and_privacy_hygiene() -> None:
         "imresamu/postgis:16-3.4",
         "/var/lib/postgresql/data",
         "ghcr.io/jremick/trailforge-backend:latest",
+        "Pre-Deploy Command",
+        "railway.ts.example",
         "python -m trailforge.worker.main",
         "Hard Limit",
         "TRAILFORGE_REGISTRATION_MODE=invite_only",

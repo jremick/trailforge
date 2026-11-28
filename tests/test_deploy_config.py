@@ -242,6 +242,8 @@ def test_release_images_workflow_multiarch_oci_and_prerelease_guard() -> None:
     assert 'if [ -z "${RAILWAY_TOKEN}" ]' in deploy_run
     assert "set -f" in deploy_run
     assert 'railway redeploy --service "${svc}" --from-source --yes' in deploy_run
+    assert 'railway deployment list --service "${svc}"' in deploy_run
+    assert "SUCCESS)" in deploy_run
 
 
 @requires_repo_checkout

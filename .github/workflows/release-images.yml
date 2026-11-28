@@ -218,10 +218,67 @@ jobs:
 
           export PATH="${HOME}/.local/bin:/usr/local/bin:${PATH}"
 
-          # Parse comma/whitespace-separated service names safely without glob expansion
+          # Parse comma/whitespace-separated service names safely without glob expansion.
+          # Redeploy sequentially (e.g. api before worker) and wait for each service's
+          # deployment to reach SUCCESS so api pre-deploy migrations finish without
+          # worker DB write contention and failures surface clearly in CI.
           IFS=', ' read -r -a services <<< "${RAILWAY_SERVICES}"
           for svc in "${services[@]}"; do
             [ -n "${svc}" ] || continue
+
+            prev_id="$(railway deployment list --service "${svc}" --limit 1 --json 2>/dev/null \
+              | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["id"] if d else "")' || true)"
+
             echo "Triggering Railway redeploy from latest image for service: ${svc}"
             railway redeploy --service "${svc}" --from-source --yes
+
+            echo "Waiting for ${svc} deployment to reach SUCCESS..."
+            target_id=""
+            status="UNKNOWN"
+            for attempt in $(seq 1 72); do
+              sleep 10
+              poll_json="$(railway deployment list --service "${svc}" --limit 5 --json 2>/dev/null || true)"
+              read -r latest_id latest_status <<< "$(printf '%s' "${poll_json}" | python3 -c '
+          import json, sys
+          prev_id, target_id = sys.argv[1], sys.argv[2]
+          raw = sys.stdin.read().strip()
+          if not raw:
+              print(" UNKNOWN")
+              raise SystemExit(0)
+          try:
+              rows = json.loads(raw)
+          except Exception:
+              print(" UNKNOWN")
+              raise SystemExit(0)
+          picked = None
+          if target_id:
+              picked = next((r for r in rows if r.get("id") == target_id), None)
+          if picked is None:
+              picked = next((r for r in rows if r.get("id") != prev_id), rows[0] if rows else None)
+          if picked:
+              print(picked.get("id", ""), picked.get("status", "UNKNOWN"))
+          else:
+              print(" UNKNOWN")
+          ' "${prev_id}" "${target_id}")"
+              if [ -n "${latest_id}" ] && [ "${latest_id}" != "${prev_id}" ]; then
+                target_id="${latest_id}"
+                status="${latest_status}"
+              fi
+              echo "  [${svc} poll ${attempt}/72] id=${target_id:-pending} status=${status}"
+              case "${status}" in
+                SUCCESS)
+                  echo "Railway service ${svc} deployment ${target_id} succeeded."
+                  break
+                  ;;
+                FAILED|CRASHED|REMOVED|SKIPPED)
+                  echo "::error::Railway service ${svc} deployment ${target_id} ended with status ${status}" >&2
+                  exit 1
+                  ;;
+              esac
+            done
+
+            if [ "${status}" != "SUCCESS" ]; then
+              echo "::error::Timed out waiting for Railway service ${svc} deployment (${target_id:-none}, last status=${status})" >&2
+              exit 1
+            fi
           done

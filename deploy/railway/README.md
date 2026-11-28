@@ -62,25 +62,33 @@ Create a new Railway project (e.g., `trailforge-prod`) and add the three service
 
 ### Service 2: `api` (FastAPI + Alembic + GIS API)
 
-Choose either GitHub repo builds (recommended — automatically picks up [`railway.toml`](../../railway.toml)) or zero-build prebuilt GHCR images:
+Choose either zero-build prebuilt GHCR images (recommended), Railway Infrastructure as Code ([`deploy/railway/railway.ts.example`](./railway.ts.example)), or GitHub repo builds (legacy [`railway.toml`](../../railway.toml) — note Railway deprecates `railway.toml` on `2026-12-01` in favor of `.railway/railway.ts`):
 
-- **Option A — Build from GitHub Repo (`railway.toml`):**
-  1. Click **+ New -> GitHub Repo** and select your TrailForge repository.
-  2. Railway automatically detects [`railway.toml`](../../railway.toml), which configures:
-     - `dockerfilePath = "Dockerfile"`
-     - `startCommand = "sh -c 'alembic upgrade head && exec uvicorn trailforge.api.main:app --host 0.0.0.0 --port ${PORT:-8000}'"`
-     - `healthcheckPath = "/api/health"` (`healthcheckTimeout = 120`, `restartPolicyType = "ON_FAILURE"`, `restartPolicyMaxRetries = 5`)
-- **Option B — Prebuilt GHCR Image (Zero Build Minutes):**
+> **Always run `alembic upgrade head` in Pre-Deploy Command (not Start Command):** Railway starts the 120 s `/api/health` timeout as soon as `startCommand` launches, and detaches `/data` from the old replica first. Putting `alembic upgrade head` in **Pre-Deploy Command** (with a `600 s` timeout) lets heavy migrations across large Pan-Australia tables finish **before** the healthcheck clock starts — and keeps the previous healthy replica serving traffic with zero downtime if a migration ever fails.
+
+- **Option A — Prebuilt GHCR Image (Recommended, Zero Build Minutes):**
   1. Click **+ New -> Docker Image** and set:
      ```text
      ghcr.io/jremick/trailforge-backend:latest
      ```
-     *(Or pin a release tag such as `ghcr.io/jremick/trailforge-backend:v1.1.0`.)*
-  2. Set **Custom Start Command**:
+     *(Or pin a release tag such as `ghcr.io/jremick/trailforge-backend:v1.6.0`.)*
+  2. Set **Pre-Deploy Command** (and `preDeployTimeoutSeconds = 600` in service config):
      ```bash
-     sh -c 'alembic upgrade head && exec uvicorn trailforge.api.main:app --host 0.0.0.0 --port ${PORT:-8000}'
+     setpriv --reuid=10001 --regid=10001 --clear-groups alembic upgrade head
      ```
-  3. Set **Healthcheck Path** to `/api/health` and **Healthcheck Timeout** to `120`.
+     *(Or plain `alembic upgrade head` if `RAILWAY_RUN_UID` is not set to `0`.)*
+  3. Set **Custom Start Command** (keeps boot fast by avoiding recursive `chown -R` once `/data` is owned by UID `10001`):
+     ```bash
+     sh -c 'mkdir -p /data/tiles /data/packs /data/uploads /data/cache && ([ "$(stat -c %u /data)" = "10001" ] && chown 10001:10001 /data/tiles /data/packs /data/uploads /data/cache || chown -R 10001:10001 /data) && exec setpriv --reuid=10001 --regid=10001 --clear-groups uvicorn trailforge.api.main:app --host 0.0.0.0 --port "${PORT:-8000}"'
+     ```
+  4. Set **Healthcheck Path** to `/api/health` and **Healthcheck Timeout** to `120`.
+- **Option B — Infrastructure as Code (`.railway/railway.ts`) or GitHub Repo (`railway.toml`):**
+  1. Copy [`deploy/railway/railway.ts.example`](./railway.ts.example) to `.railway/railway.ts`, install the `railway` SDK, and preview with `railway config plan` before `railway config apply`.
+  2. Legacy repo-linked services using [`railway.toml`](../../railway.toml) configure:
+     - `dockerfilePath = "Dockerfile"`
+     - `preDeployCommand = ["alembic upgrade head"]`
+     - `startCommand = "sh -c 'exec uvicorn trailforge.api.main:app --host 0.0.0.0 --port ${PORT:-8000}'"`
+     - `healthcheckPath = "/api/health"` (`healthcheckTimeout = 120`, `restartPolicyType = "ON_FAILURE"`, `restartPolicyMaxRetries = 5`)
 
 For both options:
 1. Attach a **Persistent Volume** mounted at `/data` (stores `/data/uploads`, `/data/tiles`, `/data/packs`, `/data/cache`).
@@ -123,7 +131,7 @@ For both options:
 
 When running `api` and `worker` on `ghcr.io/jremick/trailforge-backend:latest`, you can keep Railway updated automatically whenever a stable `v*` release tag finishes publishing to GHCR:
 
-- **Option 1 — Instant CI Redeploy (Recommended):** Create a project-scoped **Project Token** in Railway (**Project Settings → Tokens**, scoped to `production`) and add it to your GitHub repository as the **`RAILWAY_TOKEN`** Actions secret. After each stable `v*` tag pushes `:latest`, [`.github/workflows/release-images.yml`](../../.github/workflows/release-images.yml) automatically triggers `railway redeploy --from-source --yes` on `api` and `worker` (override service names via the optional `RAILWAY_SERVICES` repository variable; pre-release tags never trigger production redeploys).
+- **Option 1 — Instant CI Redeploy (Recommended):** Create a project-scoped **Project Token** in Railway (**Project Settings → Tokens**, scoped to `production`) and add it to your GitHub repository as the **`RAILWAY_TOKEN`** Actions secret. After each stable `v*` tag pushes `:latest`, [`.github/workflows/release-images.yml`](../../.github/workflows/release-images.yml) sequentially triggers `railway redeploy --from-source --yes` on `api`, waits for `api`'s pre-deploy migration and `/api/health` check to reach `SUCCESS`, and then redeploys `worker` (override service names via the optional `RAILWAY_SERVICES` repository variable; pre-release tags never trigger production redeploys).
 - **Option 2 — Railway Image Auto Updates:** In Railway Dashboard (**Service Settings → Source → Configure Auto Updates**) on `api` and `worker`, enable Image Auto Updates and pick a UTC maintenance window so Railway polls GHCR for new `:latest` digests and snapshots `/data` automatically before redeploying.
 
 ---

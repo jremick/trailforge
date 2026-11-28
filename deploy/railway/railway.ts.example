@@ -1,0 +1,83 @@
+/**
+ * TrailForge Railway Infrastructure-as-Code Example.
+ *
+ * Copy to `.railway/railway.ts`, install the Railway SDK (`npm install railway`),
+ * customize your domains/region, and review changes with `railway config plan`
+ * before applying with `railway config apply`.
+ *
+ * Reference: https://docs.railway.com/infrastructure-as-code
+ */
+import {
+  defineRailway,
+  image,
+  preserve,
+  project,
+  service,
+  volume,
+} from "railway/iac";
+
+export default defineRailway(() => {
+  const db = service("db", {
+    source: image("imresamu/postgis:16-3.4"),
+    start:
+      "postgres -c shared_buffers=128MB -c effective_cache_size=256MB -c work_mem=8MB -c maintenance_work_mem=64MB -c max_connections=50",
+    volumeMounts: {
+      "/var/lib/postgresql/data": volume("postgis-data"),
+    },
+    env: {
+      POSTGRES_DB: "trailforge",
+      POSTGRES_USER: "trailforge",
+      POSTGRES_PASSWORD: preserve(),
+      PGDATA: "/var/lib/postgresql/data/pgdata",
+    },
+  });
+
+  const api = service("api", {
+    source: image("ghcr.io/jremick/trailforge-backend:latest"),
+    // Run migrations in Pre-Deploy so heavy schema updates finish before
+    // detaching /data or starting the 120 s /api/health timer.
+    preDeploy:
+      "setpriv --reuid=10001 --regid=10001 --clear-groups alembic upgrade head",
+    start:
+      'sh -c \'mkdir -p /data/tiles /data/packs /data/uploads /data/cache && ([ "$(stat -c %u /data)" = "10001" ] && chown 10001:10001 /data/tiles /data/packs /data/uploads /data/cache || chown -R 10001:10001 /data) && exec setpriv --reuid=10001 --regid=10001 --clear-groups uvicorn trailforge.api.main:app --host 0.0.0.0 --port "${PORT:-8000}"\'',
+    healthcheckPath: "/api/health",
+    healthcheckTimeout: 120,
+    volumeMounts: {
+      "/data": volume("trailforge-data"),
+    },
+    env: {
+      DATABASE_URL: `postgresql+psycopg://${db.env.POSTGRES_USER}:${db.env.POSTGRES_PASSWORD}@${db.env.RAILWAY_PRIVATE_DOMAIN}:5432/${db.env.POSTGRES_DB}`,
+      RAILWAY_RUN_UID: "0",
+      TRAILFORGE_REGISTRATION_MODE: "invite_only",
+      TRAILFORGE_ENABLE_DOCS: "false",
+      AUTH_COOKIE_SECURE: "true",
+      AUTH_SECRET_KEY: preserve(),
+      TRAILFORGE_PRIVACY_SECRET: preserve(),
+      TRAILFORGE_ORIGIN_SHARED_SECRET: preserve(),
+      CORS_ORIGINS: "https://trails.example.com",
+      TRAILFORGE_PUBLIC_BASE_URL: "https://trails.example.com",
+      TILES_PUBLIC_BASE_URL: "https://tiles.example.com",
+      PACKS_PUBLIC_BASE_URL: "https://tiles.example.com",
+      TRAILFORGE_RATE_LIMIT_ENABLED: "true",
+      TRAILFORGE_UPLOADS_MAX_TOTAL_MB: "500",
+    },
+  });
+
+  const worker = service("worker", {
+    source: image("ghcr.io/jremick/trailforge-backend:latest"),
+    start: "python -m trailforge.worker.main",
+    env: {
+      DATABASE_URL: `postgresql+psycopg://${db.env.POSTGRES_USER}:${db.env.POSTGRES_PASSWORD}@${db.env.RAILWAY_PRIVATE_DOMAIN}:5432/${db.env.POSTGRES_DB}`,
+      TRAILFORGE_PRIVACY_SECRET: preserve(),
+      TRAILFORGE_ENABLE_LIVE_FEEDS: "true",
+      WORKER_POLL_SECONDS: "60",
+      PRIVACY_TRIM_METERS: "250",
+      GDAL_CACHEMAX: "192",
+      OMP_THREAD_LIMIT: "1",
+    },
+  });
+
+  return project("trailforge", {
+    resources: [db, api, worker],
+  });
+});
