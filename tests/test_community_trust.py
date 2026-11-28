@@ -763,6 +763,7 @@ def test_unmapped_overlay_and_inline_pack_batch_enforce_trust_policy(
                 is_vehicular=True,
             )
         )
+        db.flush()
         db.add(
             ConditionReport(
                 id=report_id,
