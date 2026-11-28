@@ -41,6 +41,15 @@ import {
   formatClosureTypeLabel,
 } from "./closuresHelpers";
 import { formatHotspotReason } from "./gradingHelpers";
+import {
+  type UserLocationFix,
+  buildAccuracyCircleGeoJson,
+  computeLocateTargetZoom,
+  computeScreenHeadingDeg,
+  formatLocationAccuracy,
+  isValidGpsCoordinate,
+  shouldShowHeadingCone,
+} from "./locationHelpers";
 import { buildRecordedTrackGeoJson } from "./offline/recorderEngine";
 import { formatReportTypeLabel, isGateWarningType } from "./reportsHelpers";
 import type {
@@ -190,6 +199,8 @@ export {
 export interface TrailForgeMapCallbacks {
   onCursorMove?: (lat: number, lon: number) => void;
   onMapMoveEnd?: (lat: number, lon: number, zoom: number) => void;
+  onUserPanStart?: () => void;
+  onUserLocationDotClick?: () => void;
   onBasemapTileError?: () => void;
   onTrackClick?: (trackId: string, segmentId?: string) => void;
   onClosureClick?: (payload: MapClosureClickPayload) => void;
@@ -230,6 +241,12 @@ export class TrailForgeMap {
   private plannedRoutePinsFc: FeatureCollection = EMPTY_FEATURE_COLLECTION;
   private routePlanMode = false;
   private userPins: UserPinItem[] = [];
+  private userLocationFix: UserLocationFix | null = null;
+  private userLocationMarker: maplibregl.Marker | null = null;
+  private userLocationHeadingEl: HTMLElement | null = null;
+  private userLocationDotBtn: HTMLButtonElement | null = null;
+  private isHoveringUserLocationDot = false;
+  private readonly onUserLocationDotClickCallback?: () => void;
   private readonly loadedIconIds = new Set<string>();
   private readonly loadingIcons = new Set<string>();
   private hoverRafId: number | null = null;
@@ -244,6 +261,7 @@ export class TrailForgeMap {
   ) {
     ensurePmtilesProtocol();
     this.container = container;
+    this.onUserLocationDotClickCallback = callbacks.onUserLocationDotClick;
 
     this.currentBasemap = options.initialBasemap;
     this.currentLayers = { ...options.initialLayers };
@@ -420,6 +438,14 @@ export class TrailForgeMap {
     this.map.on("moveend", () => {
       const c = this.map.getCenter();
       callbacks.onMapMoveEnd?.(c.lat, c.lng, this.map.getZoom());
+    });
+
+    this.map.on("dragstart", () => {
+      callbacks.onUserPanStart?.();
+    });
+
+    this.map.on("rotate", () => {
+      this.syncUserLocationHeadingRotation();
     });
 
     // Dynamically generate missing contour elevation badges or fallback POI icons 100% offline
@@ -743,6 +769,140 @@ export class TrailForgeMap {
     });
   }
 
+  /**
+   * Render or clear the live GPS blue dot, directional heading wedge, and
+   * geographically-scaled horizontal accuracy circle on the map.
+   */
+  setUserLocation(fix: UserLocationFix | null): void {
+    if (!fix || !isValidGpsCoordinate(fix.lat, fix.lon)) {
+      this.userLocationFix = null;
+      this.isHoveringUserLocationDot = false;
+      if (this.lastHoverKey === "tf-user-location") {
+        this.clearHoverPopup();
+      }
+      if (this.userLocationMarker) {
+        this.userLocationMarker.remove();
+        this.userLocationMarker = null;
+        this.userLocationHeadingEl = null;
+        this.userLocationDotBtn = null;
+      }
+      this.applyUserLocationAccuracy();
+      return;
+    }
+
+    this.userLocationFix = { ...fix };
+
+    if (!this.userLocationMarker) {
+      const el = document.createElement("div");
+      el.className = "tf-user-location-marker";
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tf-gps-dot-btn";
+      btn.setAttribute("data-role", "user-location-dot");
+      btn.setAttribute("aria-label", "My current GPS location — click to center");
+      btn.title = "My GPS location · Click to center";
+      btn.innerHTML =
+        '<span class="tf-gps-dot-heading" aria-hidden="true"></span>' +
+        '<span class="tf-gps-dot-pulse" aria-hidden="true"></span>' +
+        '<span class="tf-gps-dot-core" aria-hidden="true"></span>';
+
+      btn.addEventListener("click", (ev) => {
+        if (this.coordPickMode !== null) return;
+        ev.stopPropagation();
+        this.onUserLocationDotClickCallback?.();
+      });
+
+      btn.addEventListener("mouseenter", () => {
+        if (this.coordPickMode !== null || !this.userLocationFix) return;
+        this.isHoveringUserLocationDot = true;
+        if (this.hoverRafId !== null) {
+          window.cancelAnimationFrame(this.hoverRafId);
+          this.hoverRafId = null;
+          this.pendingHoverEvent = null;
+        }
+        const current = this.userLocationFix;
+        const acc = formatLocationAccuracy(current.accuracy_m);
+        const elev =
+          typeof current.elev_m === "number" && Number.isFinite(current.elev_m)
+            ? `${Math.round(current.elev_m)} m`
+            : null;
+        const meta = [acc, elev].filter(Boolean).join(" · ");
+        this.lastHoverKey = "tf-user-location";
+        this.lastHoverHtml = null;
+        this.hoverPopup
+          .setLngLat([current.lon, current.lat])
+          .setHTML(
+            `<div class="tf-popup-title">My GPS Location</div>
+             <div class="tf-popup-meta">
+               <span class="tf-popup-dot" style="background:#2563EB"></span>
+               <span>${escapeHtml(meta || "Live GPS fix")}</span>
+               <span class="tf-popup-hint">Click to center</span>
+             </div>`
+          )
+          .addTo(this.map);
+      });
+
+      btn.addEventListener("mouseleave", () => {
+        this.isHoveringUserLocationDot = false;
+        if (this.lastHoverKey === "tf-user-location") {
+          this.clearHoverPopup();
+        }
+      });
+
+      el.appendChild(btn);
+      this.userLocationDotBtn = btn;
+      this.userLocationHeadingEl = btn.querySelector<HTMLElement>(
+        ".tf-gps-dot-heading"
+      );
+
+      this.userLocationMarker = new maplibregl.Marker({
+        element: el,
+        anchor: "center",
+      })
+        .setLngLat([fix.lon, fix.lat])
+        .addTo(this.map);
+    } else {
+      this.userLocationMarker.setLngLat([fix.lon, fix.lat]);
+    }
+
+    if (this.userLocationDotBtn) {
+      const acc = formatLocationAccuracy(fix.accuracy_m);
+      this.userLocationDotBtn.title = acc
+        ? `My GPS location (${acc}) · Click to center`
+        : "My GPS location · Click to center";
+    }
+
+    this.syncUserLocationHeadingRotation();
+    this.applyUserLocationAccuracy();
+  }
+
+  /**
+   * Center the map on the user's live GPS fix.
+   * Uses smooth pan-only easing for follow updates, or zooms in to trail detail on initial locate / re-center.
+   */
+  flyToUserLocation(
+    lat: number,
+    lon: number,
+    options?: { animatePanOnly?: boolean }
+  ): void {
+    if (!isValidGpsCoordinate(lat, lon)) return;
+    if (options?.animatePanOnly) {
+      this.map.easeTo({
+        center: [lon, lat],
+        duration: 420,
+        essential: true,
+      });
+      return;
+    }
+    this.map.flyTo({
+      center: [lon, lat],
+      zoom: computeLocateTargetZoom(this.map.getZoom()),
+      duration: 650,
+      essential: true,
+    });
+  }
+
   clearSearchPin(): void {
     this.pendingPin = null;
     if (!this.isLoaded) return;
@@ -802,6 +962,12 @@ export class TrailForgeMap {
 
   destroy(): void {
     this.clearLocationPopups();
+    if (this.userLocationMarker) {
+      this.userLocationMarker.remove();
+      this.userLocationMarker = null;
+      this.userLocationHeadingEl = null;
+      this.userLocationDotBtn = null;
+    }
     this.map.remove();
   }
 
@@ -833,6 +999,7 @@ export class TrailForgeMap {
     this.applyUnmappedData();
     this.applyRecordedTrackData();
     this.applyPlannedRouteData();
+    this.applyUserLocationAccuracy();
     this.applyUserPinsData();
   }
 
@@ -899,7 +1066,7 @@ export class TrailForgeMap {
   }
 
   private handlePointerHover(e: maplibregl.MapMouseEvent): void {
-    if (this.coordPickMode !== null) return;
+    if (this.coordPickMode !== null || this.isHoveringUserLocationDot) return;
 
     const queryLayers = [
       "tf-planned-route-pins-dot",
@@ -1436,6 +1603,37 @@ export class TrailForgeMap {
       | maplibregl.GeoJSONSource
       | undefined;
     src?.setData(userPinsToGeoJson(this.userPins));
+  }
+
+  private applyUserLocationAccuracy(): void {
+    try {
+      const src = this.map.getSource("tf-user-location-accuracy") as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      src?.setData(buildAccuracyCircleGeoJson(this.userLocationFix));
+    } catch (err) {
+      console.debug(
+        "Deferring user location accuracy update until map style is ready:",
+        err
+      );
+    }
+  }
+
+  private syncUserLocationHeadingRotation(): void {
+    if (!this.userLocationHeadingEl || !this.userLocationFix) return;
+    if (
+      shouldShowHeadingCone(this.userLocationFix) &&
+      typeof this.userLocationFix.heading_deg === "number"
+    ) {
+      const deg = computeScreenHeadingDeg(
+        this.userLocationFix.heading_deg,
+        this.map.getBearing()
+      );
+      this.userLocationHeadingEl.style.transform = `translate(-50%, -50%) rotate(${deg.toFixed(1)}deg)`;
+      this.userLocationHeadingEl.classList.add("visible");
+    } else {
+      this.userLocationHeadingEl.classList.remove("visible");
+    }
   }
 
   private setLayerVis(layerId: string, visible: boolean): void {

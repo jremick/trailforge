@@ -236,6 +236,14 @@ describe("MapLibre 5 PMTiles & offline fallback style builder", () => {
     expect(byId.get("tf-backtrack-route-line")).toMatchObject({
       source: "tf-backtrack-route",
     });
+    expect(byId.get("tf-user-location-accuracy-fill")).toMatchObject({
+      type: "fill",
+      source: "tf-user-location-accuracy",
+    });
+    expect(byId.get("tf-user-location-accuracy-outline")).toMatchObject({
+      type: "line",
+      source: "tf-user-location-accuracy",
+    });
 
     // Regression: ALL POI icons & point markers must render ABOVE every line layer
     const maxLineIdx = style.layers.reduce(

@@ -20,6 +20,7 @@ import {
   requestKeepAwake,
   runtimeModeToRecordingSource,
   startBackgroundLocationWatch,
+  startForegroundLocationWatch,
   startHighRateImuCapture,
 } from "./bridge";
 
@@ -253,6 +254,76 @@ describe("Native Capacitor vs Browser PWA runtime bridge", () => {
     expect(received[1]).toEqual({ lat: -33.732, lon: 150.312 });
     await browserHandle.stop();
     expect(clearWatch).toHaveBeenCalledWith(42);
+  });
+
+  it("watches foreground GPS via Capacitor Geolocation (not BackgroundGeolocation) or browser geolocation with structured errors", async () => {
+    const clearNativeWatch = vi.fn();
+    let nativeCb: ((pos?: { coords: { longitude: number; latitude: number; accuracy?: number } } | null, err?: { message?: string } | null) => void) | null = null;
+    const nativeWatch = vi.fn((_opts, cb) => {
+      nativeCb = cb;
+      return Promise.resolve("fg-watch-1");
+    });
+    const bgAddWatcher = vi.fn();
+
+    const received: Array<{ lat: number; lon: number; accuracy_m: number | null }> = [];
+    const nativeHandle = await startForegroundLocationWatch(
+      {
+        onLocation: (pt) =>
+          received.push({ lat: pt.lat, lon: pt.lon, accuracy_m: pt.accuracy_m }),
+      },
+      {
+        windowObj: {
+          Capacitor: {
+            isNativePlatform: () => true,
+            getPlatform: () => "ios",
+            Plugins: {
+              BackgroundGeolocation: { addWatcher: bgAddWatcher, removeWatcher: vi.fn() },
+              Geolocation: { watchPosition: nativeWatch, clearWatch: clearNativeWatch },
+            },
+          },
+        },
+      }
+    );
+    expect(bgAddWatcher).not.toHaveBeenCalled();
+    expect(nativeWatch).toHaveBeenCalledTimes(1);
+    nativeCb!({ coords: { longitude: 147.92, latitude: -36.71, accuracy: 9 } });
+    expect(received).toEqual([{ lat: -36.71, lon: 147.92, accuracy_m: 9 }]);
+    await nativeHandle.stop();
+    expect(clearNativeWatch).toHaveBeenCalledWith({ id: "fg-watch-1" });
+
+    // Insecure HTTP context in browser returns structured insecure_context error
+    const onInsecureErr = vi.fn();
+    await startForegroundLocationWatch(
+      { onLocation: vi.fn(), onError: onInsecureErr },
+      { windowObj: { isSecureContext: false }, navigatorObj: {} }
+    );
+    expect(onInsecureErr).toHaveBeenCalledWith(
+      "insecure_context",
+      expect.stringContaining("HTTPS")
+    );
+
+    // Browser permission denied maps code 1 -> permission_denied
+    const onPermErr = vi.fn();
+    const clearBrowserWatch = vi.fn();
+    const browserWatch = vi.fn((_ok, errCb) => {
+      errCb?.({ code: 1, message: "User denied Geolocation" });
+      return 99;
+    });
+    const browserHandle = await startForegroundLocationWatch(
+      { onLocation: vi.fn(), onError: onPermErr },
+      {
+        windowObj: { isSecureContext: true },
+        navigatorObj: {
+          geolocation: { watchPosition: browserWatch, clearWatch: clearBrowserWatch },
+        },
+      }
+    );
+    expect(onPermErr).toHaveBeenCalledWith(
+      "permission_denied",
+      "User denied Geolocation"
+    );
+    await browserHandle.stop();
+    expect(clearBrowserWatch).toHaveBeenCalledWith(99);
   });
 
   it("captures bounded IMU samples via native Capacitor Motion plugin and browser ring buffer", async () => {

@@ -564,6 +564,7 @@ function buildStyleSources(options: {
     "tf-recorder-head": { type: "geojson", data: EMPTY_FEATURE_COLLECTION },
     "tf-planned-route": { type: "geojson", data: EMPTY_FEATURE_COLLECTION },
     "tf-planned-route-pins": { type: "geojson", data: EMPTY_FEATURE_COLLECTION },
+    "tf-user-location-accuracy": { type: "geojson", data: EMPTY_FEATURE_COLLECTION },
     "tf-user-pins": { type: "geojson", data: EMPTY_FEATURE_COLLECTION },
     "tf-search-pin": { type: "geojson", data: EMPTY_FEATURE_COLLECTION },
   };

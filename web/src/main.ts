@@ -104,6 +104,21 @@ import {
 } from "./coords";
 import { TrailForgeMap } from "./map";
 import {
+  type GpsLocateState,
+  type GpsLocationErrorCode,
+  type UserLocationFix,
+  formatGpsErrorMessage,
+  formatLocationAccuracy,
+  getLocateButtonMeta,
+  isValidGpsCoordinate,
+  resolveLocateButtonClickAction,
+  shouldAutoPanOnFix,
+} from "./locationHelpers";
+import {
+  type ForegroundLocationHandle,
+  startForegroundLocationWatch,
+} from "./native/bridge";
+import {
   buildClientGeoJson,
   buildClientGpx,
   slugifyExportFilename,
@@ -350,6 +365,7 @@ class TrailForgeApp {
   private readonly pinDropBannerEl: HTMLElement;
   private readonly routePickBannerEl: HTMLElement;
   private readonly toastContainerEl: HTMLElement;
+  private readonly mapLocateBtnEl: HTMLButtonElement;
   private readonly basemapButtons: NodeListOf<HTMLButtonElement>;
   private readonly sheetControllers: {
     inspector: MobileBottomSheetController;
@@ -387,6 +403,14 @@ class TrailForgeApp {
   private inspectorAbort: AbortController | null = null;
   private closureInspectorAbort: AbortController | null = null;
   private activeOverlappingClosures: ClosureDetailResponse[] = [];
+
+  // Live map GPS "My Location" button & blue dot state
+  private gpsLocateState: GpsLocateState = "idle";
+  private gpsLocationHandle: ForegroundLocationHandle | null = null;
+  private gpsLocateEpoch = 0;
+  private lastUserLocationFix: UserLocationFix | null = null;
+  private lastCenteredGpsFix: UserLocationFix | null = null;
+  private gpsTransientErrorNotified = false;
 
   // Bookmarkable / shareable URL state
   private readonly initialUrlState: ParsedAppUrlState;
@@ -593,6 +617,19 @@ class TrailForgeApp {
               <button type="button" class="tf-map-icon-btn" data-map-action="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
               <button type="button" class="tf-map-icon-btn" data-map-action="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
               <button type="button" class="tf-map-icon-btn" data-map-action="north" title="Reset north" aria-label="Reset north">N</button>
+              <button
+                type="button"
+                class="tf-map-icon-btn tf-map-locate-btn"
+                data-map-action="locate"
+                data-role="map-locate-btn"
+                data-locate-state="idle"
+                title="Move map to my GPS location"
+                aria-label="Move map to my GPS location"
+                aria-pressed="false"
+                aria-busy="false"
+              >
+                ${uiIcon("locate", 14)}
+              </button>
               <button type="button" class="tf-map-icon-btn" data-map-action="share" title="Copy shareable link to current map view" aria-label="Copy shareable link">
                 ${uiIcon("share", 13)}
               </button>
@@ -639,6 +676,10 @@ class TrailForgeApp {
     this.pinDropBannerEl = this.q(root, "[data-role='pin-drop-banner']");
     this.routePickBannerEl = this.q(root, "[data-role='route-pick-banner']");
     this.toastContainerEl = this.q(root, "[data-role='toasts']");
+    this.mapLocateBtnEl = this.q<HTMLButtonElement>(
+      root,
+      "[data-role='map-locate-btn']"
+    );
     this.basemapButtons = root.querySelectorAll<HTMLButtonElement>("[data-basemap]");
 
     this.topbar = new TopBar(
@@ -742,6 +783,7 @@ class TrailForgeApp {
           this.selectPreset(presetId);
         },
         onResetRegion: () => {
+          this.pauseGpsFollow();
           this.map.flyToPreset(
             this.activePreset,
             this.getMapLeftPadding(16)
@@ -792,14 +834,17 @@ class TrailForgeApp {
           this.syncUrlState({ trackId: null, profileOpen: false }, "push");
         },
         onZoomToTrack: (bbox) => {
+          this.pauseGpsFollow();
           this.map.fitBBox(bbox, this.getMapLeftPadding(24), 420);
         },
         onPoiSelect: (poi) => {
+          this.pauseGpsFollow();
           this.map.flyToCoordinate(poi.lat, poi.lon, poi.name, 14);
           this.updateCursorReadout(poi.lat, poi.lon);
           this.showToast(`Located ${poi.name}`, "info");
         },
         onHotspotSelect: (lat, lon, label) => {
+          this.pauseGpsFollow();
           this.map.flyToCoordinate(lat, lon, label, 14.5);
           this.updateCursorReadout(lat, lon);
           this.showToast(`Zoomed to ${label}`, "info");
@@ -1042,7 +1087,15 @@ class TrailForgeApp {
       {
         onCursorMove: (lat, lon) => this.updateCursorReadout(lat, lon),
         onMapMoveEnd: (lat, lon, zoom) => {
-          if (!this.privateMapFocus) this.syncUrlState({ lat, lon, zoom }, "replace");
+          if (!this.privateMapFocus && this.gpsLocateState === "idle") {
+            this.syncUrlState({ lat, lon, zoom }, "replace");
+          }
+        },
+        onUserPanStart: () => {
+          this.pauseGpsFollow();
+        },
+        onUserLocationDotClick: () => {
+          this.recenterOnUserLocation();
         },
         onBasemapTileError: () => {
           this.offlineBannerEl.textContent =
@@ -1191,6 +1244,7 @@ class TrailForgeApp {
       this.routePanelEl.replaceChildren();
       const wasPrivateMapFocus = this.privateMapFocus;
       this.privateMapFocus = false;
+      this.stopGpsLocate(true);
       this.map.clearLocationPopups();
       if (wasPrivateMapFocus) {
         const { center, zoom } = this.activePreset;
@@ -2847,9 +2901,14 @@ class TrailForgeApp {
           if (action === "zoom-in") this.map.zoomIn();
           else if (action === "zoom-out") this.map.zoomOut();
           else if (action === "north") this.map.resetNorth();
+          else if (action === "locate") void this.handleLocateButtonClick();
           else if (action === "share") void this.handleShareCurrentView();
         });
       });
+
+    window.addEventListener("beforeunload", () => {
+      void this.gpsLocationHandle?.stop();
+    });
 
     window.addEventListener("popstate", () => {
       this.handlePopState();
@@ -3644,6 +3703,7 @@ class TrailForgeApp {
   }
 
   private handlePlaceClick(payload: MapPlaceClickPayload): void {
+    this.pauseGpsFollow();
     const currentView = this.map.getView();
     const targetZoom = Math.max(currentView.zoom, payload.zoom_target);
     if (payload.bbox) {
@@ -3667,6 +3727,7 @@ class TrailForgeApp {
   }
 
   private handleSearchSelect(item: UnifiedSearchItem): void {
+    this.pauseGpsFollow();
     if (item.kind === "preset" && item.presetId) {
       this.selectPreset(item.presetId);
       return;
@@ -3735,6 +3796,7 @@ class TrailForgeApp {
   private selectPreset(presetId: string): void {
     const preset = getPresetById(presetId);
     if (!preset) return;
+    this.pauseGpsFollow();
     this.activePreset = preset;
     this.topbar.setSelectedPreset(preset.id);
     this.sidebar.updatePreset(preset);
@@ -3937,6 +3999,177 @@ class TrailForgeApp {
       "Shareable track link copied to clipboard",
       "Copy the URL directly from your browser address bar"
     );
+  }
+
+  private syncLocateButtonUi(): void {
+    const meta = getLocateButtonMeta(this.gpsLocateState);
+    this.mapLocateBtnEl.setAttribute("aria-label", meta.ariaLabel);
+    this.mapLocateBtnEl.setAttribute("title", meta.title);
+    this.mapLocateBtnEl.setAttribute("aria-pressed", meta.ariaPressed);
+    this.mapLocateBtnEl.setAttribute("aria-busy", meta.ariaBusy);
+    this.mapLocateBtnEl.dataset.locateState = this.gpsLocateState;
+    this.mapLocateBtnEl.classList.toggle(
+      "is-locating",
+      this.gpsLocateState === "locating"
+    );
+    this.mapLocateBtnEl.classList.toggle(
+      "is-following",
+      this.gpsLocateState === "following"
+    );
+    this.mapLocateBtnEl.classList.toggle(
+      "is-located",
+      this.gpsLocateState === "located"
+    );
+  }
+
+  private pauseGpsFollow(): void {
+    if (this.gpsLocateState !== "following") return;
+    this.gpsLocateState = "located";
+    this.syncLocateButtonUi();
+  }
+
+  private recenterOnUserLocation(): void {
+    if (!this.lastUserLocationFix) {
+      void this.startGpsLocate();
+      return;
+    }
+    this.gpsLocateState = "following";
+    this.syncLocateButtonUi();
+    this.lastCenteredGpsFix = { ...this.lastUserLocationFix };
+    this.map.flyToUserLocation(
+      this.lastUserLocationFix.lat,
+      this.lastUserLocationFix.lon
+    );
+    this.updateCursorReadout(
+      this.lastUserLocationFix.lat,
+      this.lastUserLocationFix.lon
+    );
+  }
+
+  private stopGpsLocate(silent = false): void {
+    this.gpsLocateEpoch += 1;
+    const handle = this.gpsLocationHandle;
+    this.gpsLocationHandle = null;
+    const wasActive = this.gpsLocateState !== "idle";
+    this.gpsLocateState = "idle";
+    this.lastUserLocationFix = null;
+    this.lastCenteredGpsFix = null;
+    this.gpsTransientErrorNotified = false;
+    this.map.setUserLocation(null);
+    this.syncLocateButtonUi();
+    void handle?.stop().catch(() => undefined);
+    if (wasActive && !silent) {
+      this.showToast("Live GPS location off", "info");
+    }
+  }
+
+  private async startGpsLocate(): Promise<void> {
+    this.gpsLocateEpoch += 1;
+    const epoch = this.gpsLocateEpoch;
+    const prevHandle = this.gpsLocationHandle;
+    this.gpsLocationHandle = null;
+    void prevHandle?.stop().catch(() => undefined);
+
+    this.gpsLocateState = "locating";
+    this.lastUserLocationFix = null;
+    this.lastCenteredGpsFix = null;
+    this.gpsTransientErrorNotified = false;
+    this.syncLocateButtonUi();
+
+    const handle = await startForegroundLocationWatch({
+      enableHighAccuracy: true,
+      timeoutMs: 15000,
+      maximumAgeMs: 3000,
+      onLocation: (pt) => {
+        if (epoch !== this.gpsLocateEpoch) return;
+        if (!isValidGpsCoordinate(pt.lat, pt.lon)) return;
+
+        const fix: UserLocationFix = {
+          lon: pt.lon,
+          lat: pt.lat,
+          accuracy_m: pt.accuracy_m,
+          elev_m: pt.elev_m,
+          speed_mps: pt.speed_mps,
+          heading_deg: pt.heading_deg,
+          timestamp: pt.timestamp,
+        };
+        const isFirstFix = this.lastUserLocationFix === null;
+        this.lastUserLocationFix = fix;
+        this.gpsTransientErrorNotified = false;
+        this.map.setUserLocation(fix);
+
+        if (isFirstFix || this.gpsLocateState === "locating") {
+          this.gpsLocateState = "following";
+          this.syncLocateButtonUi();
+          this.lastCenteredGpsFix = fix;
+          this.map.flyToUserLocation(fix.lat, fix.lon);
+          this.updateCursorReadout(fix.lat, fix.lon);
+          const accLabel = formatLocationAccuracy(fix.accuracy_m);
+          const accSuffix = accLabel ? ` (${accLabel})` : "";
+          const coverageSuffix = isWithinAustralia(fix.lat, fix.lon)
+            ? ""
+            : " · Outside Australia track coverage";
+          this.showToast(
+            `Centered on your GPS location${accSuffix}${coverageSuffix}`,
+            "success"
+          );
+          return;
+        }
+
+        if (
+          this.gpsLocateState === "following" &&
+          shouldAutoPanOnFix(this.lastCenteredGpsFix, fix)
+        ) {
+          this.lastCenteredGpsFix = fix;
+          this.map.flyToUserLocation(fix.lat, fix.lon, {
+            animatePanOnly: true,
+          });
+        }
+      },
+      onError: (code: GpsLocationErrorCode, rawMessage: string) => {
+        if (epoch !== this.gpsLocateEpoch) return;
+        const message = formatGpsErrorMessage(code, rawMessage);
+        if (
+          this.lastUserLocationFix !== null &&
+          (code === "timeout" || code === "position_unavailable")
+        ) {
+          // Keep the last GPS fix visible under heavy canopy / valleys; only notify once.
+          if (!this.gpsTransientErrorNotified) {
+            this.gpsTransientErrorNotified = true;
+            this.showToast(
+              "GPS signal momentarily lost — keeping last position until signal returns",
+              "info"
+            );
+          }
+          return;
+        }
+        this.stopGpsLocate(true);
+        this.showToast(message, "error");
+      },
+    });
+
+    if (epoch !== this.gpsLocateEpoch) {
+      void handle.stop().catch(() => undefined);
+      return;
+    }
+    this.gpsLocationHandle = handle;
+  }
+
+  private async handleLocateButtonClick(): Promise<void> {
+    const action = resolveLocateButtonClickAction(
+      this.gpsLocateState,
+      this.lastUserLocationFix !== null
+    );
+    if (action === "start") {
+      await this.startGpsLocate();
+    } else if (action === "recenter") {
+      this.recenterOnUserLocation();
+    } else if (action === "cancel") {
+      this.stopGpsLocate(true);
+      this.showToast("GPS locate canceled", "info");
+    } else {
+      this.stopGpsLocate(false);
+    }
   }
 
   private async handleShareCurrentView(): Promise<void> {

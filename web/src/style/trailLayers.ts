@@ -755,5 +755,25 @@ export function buildHazardAndRouteLineLayers(options: {
         "line-opacity": 0.98,
       },
     },
+    // Live GPS horizontal accuracy radius halo (geographically scaled in meters)
+    {
+      id: "tf-user-location-accuracy-fill",
+      type: "fill",
+      source: "tf-user-location-accuracy",
+      paint: {
+        "fill-color": "#0EA5E9",
+        "fill-opacity": 0.14,
+      },
+    },
+    {
+      id: "tf-user-location-accuracy-outline",
+      type: "line",
+      source: "tf-user-location-accuracy",
+      paint: {
+        "line-color": "#38BDF8",
+        "line-width": 1.5,
+        "line-opacity": 0.52,
+      },
+    },
   ];
 }

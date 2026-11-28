@@ -9,6 +9,7 @@
  * - Pure TypeScript 4WD clinometer & roughness signal math (100% offline-testable)
  */
 
+import type { GpsLocationErrorCode } from "../locationHelpers";
 import type {
   ImuMetrics,
   ImuSample,
@@ -47,6 +48,19 @@ export interface BackgroundLocationWatchOptions {
 export interface BackgroundLocationHandle {
   mode: RuntimeMode;
   isNativeBackground: boolean;
+  stop: () => Promise<void>;
+}
+
+export interface ForegroundLocationWatchOptions {
+  enableHighAccuracy?: boolean;
+  timeoutMs?: number;
+  maximumAgeMs?: number;
+  onLocation: (pt: BackgroundLocationPoint) => void;
+  onError?: (code: GpsLocationErrorCode, message: string) => void;
+}
+
+export interface ForegroundLocationHandle {
+  mode: RuntimeMode;
   stop: () => Promise<void>;
 }
 
@@ -162,6 +176,7 @@ interface WakeLockSentinelLike {
 export interface RuntimeBridgeEnv {
   windowObj?: (Window & { Capacitor?: CapacitorGlobalLike }) | {
     Capacitor?: CapacitorGlobalLike;
+    isSecureContext?: boolean;
     DeviceMotionEvent?: unknown;
     DeviceOrientationEvent?: unknown;
     addEventListener?: (type: string, listener: (ev: never) => void) => void;
@@ -182,7 +197,7 @@ export interface RuntimeBridgeEnv {
           };
           timestamp: number;
         }) => void,
-        error?: (err: { message: string }) => void,
+        error?: (err: { code?: number; message: string }) => void,
         options?: {
           enableHighAccuracy?: boolean;
           maximumAge?: number;
@@ -640,6 +655,178 @@ export async function startBackgroundLocationWatch(
   return {
     mode,
     isNativeBackground: false,
+    stop: async () => undefined,
+  };
+}
+
+function classifyGeoError(
+  err: { code?: number; message?: string } | null | undefined,
+  isSecureContext?: boolean
+): GpsLocationErrorCode {
+  const msg = (err?.message ?? "").toLowerCase();
+  if (
+    isSecureContext === false ||
+    msg.includes("secure origin") ||
+    msg.includes("only secure")
+  ) {
+    return "insecure_context";
+  }
+  if (err?.code === 1 || msg.includes("denied") || msg.includes("permission")) {
+    return "permission_denied";
+  }
+  if (err?.code === 2 || msg.includes("unavailable")) {
+    return "position_unavailable";
+  }
+  if (err?.code === 3 || msg.includes("timeout") || msg.includes("timed out")) {
+    return "timeout";
+  }
+  return "unknown";
+}
+
+/**
+ * Start foreground-only GPS watching for the map "My Location" button & blue dot:
+ * 1. Native Capacitor `Geolocation` plugin (no persistent background-service notification)
+ * 2. Standard browser `navigator.geolocation.watchPosition`
+ */
+export async function startForegroundLocationWatch(
+  options: ForegroundLocationWatchOptions,
+  env?: RuntimeBridgeEnv
+): Promise<ForegroundLocationHandle> {
+  const mode = getRuntimeMode(env);
+  const win = resolveWindow(env);
+  const nav = resolveNavigator(env);
+  const plugins = win?.Capacitor?.Plugins;
+  const timeoutMs = options.timeoutMs ?? 15000;
+  const maximumAgeMs = options.maximumAgeMs ?? 3000;
+
+  if (mode !== "pwa_browser" && plugins?.Geolocation?.watchPosition) {
+    const geoPlugin = plugins.Geolocation;
+    try {
+      const watchId = await geoPlugin.watchPosition(
+        {
+          enableHighAccuracy: options.enableHighAccuracy ?? true,
+          maximumAge: maximumAgeMs,
+          timeout: timeoutMs,
+        },
+        (pos, err) => {
+          if (err) {
+            const msg = err.message ?? "Capacitor GPS error";
+            options.onError?.(classifyGeoError(err), msg);
+            return;
+          }
+          if (!pos?.coords) return;
+          options.onLocation({
+            lon: pos.coords.longitude,
+            lat: pos.coords.latitude,
+            elev_m:
+              typeof pos.coords.altitude === "number" &&
+              Number.isFinite(pos.coords.altitude)
+                ? round1(pos.coords.altitude)
+                : null,
+            accuracy_m:
+              typeof pos.coords.accuracy === "number" &&
+              Number.isFinite(pos.coords.accuracy)
+                ? pos.coords.accuracy
+                : null,
+            speed_mps:
+              typeof pos.coords.speed === "number" &&
+              Number.isFinite(pos.coords.speed)
+                ? Math.max(0, pos.coords.speed)
+                : null,
+            heading_deg:
+              typeof pos.coords.heading === "number" &&
+              Number.isFinite(pos.coords.heading)
+                ? pos.coords.heading
+                : null,
+            timestamp: new Date(pos.timestamp || Date.now()).toISOString(),
+          });
+        }
+      );
+
+      return {
+        mode,
+        stop: async () => {
+          try {
+            await geoPlugin.clearWatch({ id: watchId });
+          } catch (err) {
+            console.debug("[TrailForge] Ignoring native clearWatch cleanup error:", err);
+          }
+        },
+      };
+    } catch (err) {
+      console.debug(
+        "[TrailForge] Native geolocation watch failed; falling back to navigator.geolocation:",
+        err
+      );
+    }
+  }
+
+  if (mode === "pwa_browser" && win && win.isSecureContext === false) {
+    options.onError?.(
+      "insecure_context",
+      "Geolocation requires a secure HTTPS context."
+    );
+    return {
+      mode,
+      stop: async () => undefined,
+    };
+  }
+
+  if (nav?.geolocation && typeof nav.geolocation.watchPosition === "function") {
+    const watchId = nav.geolocation.watchPosition(
+      (pos) => {
+        options.onLocation({
+          lon: pos.coords.longitude,
+          lat: pos.coords.latitude,
+          elev_m:
+            typeof pos.coords.altitude === "number" &&
+            Number.isFinite(pos.coords.altitude)
+              ? round1(pos.coords.altitude)
+              : null,
+          accuracy_m:
+            typeof pos.coords.accuracy === "number" &&
+            Number.isFinite(pos.coords.accuracy)
+              ? pos.coords.accuracy
+              : null,
+          speed_mps:
+            typeof pos.coords.speed === "number" &&
+            Number.isFinite(pos.coords.speed)
+              ? Math.max(0, pos.coords.speed)
+              : null,
+          heading_deg:
+            typeof pos.coords.heading === "number" &&
+            Number.isFinite(pos.coords.heading)
+              ? pos.coords.heading
+              : null,
+          timestamp: new Date(pos.timestamp || Date.now()).toISOString(),
+        });
+      },
+      (err) => {
+        const code = classifyGeoError(err, win?.isSecureContext);
+        options.onError?.(code, err?.message ?? "Geolocation error");
+      },
+      {
+        enableHighAccuracy: options.enableHighAccuracy ?? true,
+        maximumAge: maximumAgeMs,
+        timeout: timeoutMs,
+      }
+    );
+
+    return {
+      mode,
+      stop: async () => {
+        try {
+          nav.geolocation?.clearWatch(watchId);
+        } catch (err) {
+          console.debug("[TrailForge] Ignoring browser clearWatch cleanup error:", err);
+        }
+      },
+    };
+  }
+
+  options.onError?.("unsupported", "Geolocation API unavailable.");
+  return {
+    mode,
     stop: async () => undefined,
   };
 }
