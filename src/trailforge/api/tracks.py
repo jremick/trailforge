@@ -1306,6 +1306,7 @@ def get_track_details_batch(
     track_ids: list[str],
     *,
     include_community: bool = True,
+    include_vote_assessment: bool = True,
 ) -> list[TrackDetailResponse]:
     """Batch-build anonymous TrackDetailResponse payloads for a chunk of track IDs (~8 queries).
 
@@ -1484,7 +1485,12 @@ def get_track_details_batch(
 
     # 5. Batched closures, reports, and live summaries
     closures_map = _load_closures_by_track(db, found_ids)
-    reports_map = get_reports_for_tracks(db, found_ids, include_resolved=False)
+    reports_map = get_reports_for_tracks(
+        db,
+        found_ids,
+        include_resolved=False,
+        include_vote_assessment=include_vote_assessment,
+    )
     live_map = get_live_summaries_for_tracks(db, found_ids, include_community=include_community)
 
     details: list[TrackDetailResponse] = []

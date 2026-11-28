@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from trailforge.db.models import TelemetryObservation, Trip, User
+from trailforge.db.models import TelemetryObservation, Trip, UnmappedTrackCandidate, User
 from trailforge.matching.contribution_keys import (
     ContributionKeyUnavailable,
     require_complete_contribution_keyring,
@@ -16,9 +17,16 @@ from trailforge.matching.contribution_keys import (
 )
 
 
-def has_active_attestation(submitted_at: ColumnElement[datetime]) -> ColumnElement[bool]:
+def has_active_attestation(
+    submitted_at: ColumnElement[datetime],
+    *,
+    user_model: Any = User,
+) -> ColumnElement[bool]:
     """Trust only evidence submitted since the account's current operator attestation."""
-    return and_(User.is_active.is_(True), submitted_at >= User.community_trusted_at)
+    return and_(
+        user_model.is_active.is_(True),
+        submitted_at >= user_model.community_trusted_at,
+    )
 
 
 def has_active_telemetry_attestation() -> ColumnElement[bool]:
@@ -26,6 +34,14 @@ def has_active_telemetry_attestation() -> ColumnElement[bool]:
     return and_(
         has_active_attestation(Trip.created_at),
         TelemetryObservation.created_at >= User.community_trusted_at,
+    )
+
+
+def has_active_unmapped_attestation() -> ColumnElement[bool]:
+    """Require active attestation on both the trip and its derived off-network row."""
+    return and_(
+        has_active_attestation(Trip.created_at),
+        UnmappedTrackCandidate.created_at >= User.community_trusted_at,
     )
 
 

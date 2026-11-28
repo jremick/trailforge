@@ -20,6 +20,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from trailforge.api.middleware import check_upload_quota
+from trailforge.auth.community_trust import has_active_unmapped_attestation
 from trailforge.auth.dependencies import (
     get_current_user,
     get_scoped_read_user,
@@ -1323,15 +1324,22 @@ def get_unmapped_candidates_geojson(
     limit: int = Query(default=250, ge=1, le=1000),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Return approximate grid cells corroborated by distinct contributing accounts."""
+    """Return approximate grid cells corroborated by distinct active attested contributors."""
     response.headers["Cache-Control"] = "no-store"
     recent = (
         select(
             UnmappedTrackCandidate.public_cell_lon,
             UnmappedTrackCandidate.public_cell_lat,
-            UnmappedTrackCandidate.contribution_hash,
+            Trip.user_id.label("user_id"),
         )
-        .where(UnmappedTrackCandidate.status != "rejected")
+        .join(Trip, trip_contribution_hash_sql() == UnmappedTrackCandidate.contribution_hash)
+        .join(User, User.id == Trip.user_id)
+        .where(
+            UnmappedTrackCandidate.status != "rejected",
+            Trip.visibility == "community_anonymous",
+            Trip.community_consent_confirmed.is_(True),
+            has_active_unmapped_attestation(),
+        )
         .order_by(UnmappedTrackCandidate.created_at.desc(), UnmappedTrackCandidate.id.desc())
         .limit(_PUBLIC_UNMAPPED_CANDIDATE_LIMIT)
         .subquery()
@@ -1340,13 +1348,8 @@ def get_unmapped_candidates_geojson(
     rows = db.execute(
         select(lon_expr, lat_expr)
         .select_from(recent)
-        .join(Trip, trip_contribution_hash_sql() == recent.c.contribution_hash)
-        .where(
-            Trip.visibility == "community_anonymous",
-            Trip.community_consent_confirmed.is_(True),
-        )
         .group_by(lon_expr, lat_expr)
-        .having(func.count(Trip.user_id.distinct()) >= MIN_PUBLIC_CONTRIBUTORS)
+        .having(func.count(recent.c.user_id.distinct()) >= MIN_PUBLIC_CONTRIBUTORS)
         .order_by(lat_expr, lon_expr)
         .limit(limit)
     ).all()

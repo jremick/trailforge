@@ -141,14 +141,49 @@ def test_packs_public_base_url_emits_r2_urls_and_default_relative_urls(
 ) -> None:
     from trailforge.api.packs import _build_region_summary
     from trailforge.db.models import OfflinePack
+    from trailforge.packs.builder import load_pack_manifest
     from trailforge.packs.catalog import get_pack_region
 
     region = get_pack_region("australian-alps")
+
+    def _write_local_manifest(
+        pack_dir: Path,
+        *,
+        version: str,
+        generated_at: str,
+        policy: str | None,
+        vector_available: bool = False,
+    ) -> None:
+        pack_dir.mkdir(parents=True, exist_ok=True)
+        (pack_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "region_id": "australian-alps",
+                    "pack_id": "australian-alps",
+                    "name": region.name,
+                    "description": region.description,
+                    "region_type": region.region_type,
+                    "version": version,
+                    "generated_at": generated_at,
+                    "community_telemetry_policy": policy,
+                    "vector_available": vector_available,
+                    "bbox": list(region.bbox),
+                    "bounds": list(region.bbox),
+                    "manifest_url": "/api/packs/australian-alps/manifest.json",
+                    "snapshot_url": "/api/packs/australian-alps/snapshot.json",
+                    "vector_pmtiles_url": "/api/packs/australian-alps/tiles/vector.pmtiles",
+                    "terrain_pmtiles_url": "/api/packs/australian-alps/tiles/terrain.pmtiles",
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert load_pack_manifest(tmp_path, "australian-alps") is not None
 
     monkeypatch.delenv("PACKS_PUBLIC_BASE_URL", raising=False)
     monkeypatch.delenv("TRAILFORGE_PACKS_PUBLIC_BASE_URL", raising=False)
     get_settings.cache_clear()
     local_summary = _build_region_summary(region, tmp_path, None)
+    assert local_summary["status"] == "not_built"
     assert local_summary["manifest_url"] == "/api/packs/australian-alps/manifest.json"
     assert local_summary["snapshot_url"] == "/api/packs/australian-alps/snapshot.json"
     assert local_summary["bundle_url"] == "/api/packs/australian-alps/bundle.tar.gz"
@@ -172,54 +207,86 @@ def test_packs_public_base_url_emits_r2_urls_and_default_relative_urls(
     assert r2_summary["vector_pmtiles_url"] == f"{prefix}/vector.pmtiles"
     assert r2_summary["terrain_pmtiles_url"] == f"{prefix}/terrain.pmtiles"
 
-    # Even when a local static_v2 manifest exists on disk (e.g. Railway /data/packs), R2 URLs win
+    # Even when a valid local static_v2 manifest exists on disk (e.g. Railway /data/packs),
+    # R2 URLs win over local paths.
     alps_dir = tmp_path / "australian-alps"
-    alps_dir.mkdir(parents=True, exist_ok=True)
-    (alps_dir / "manifest.json").write_text(
-        json.dumps(
-            {
-                "region_id": "australian-alps",
-                "name": region.name,
-                "description": region.description,
-                "region_type": region.region_type,
-                "version": "2026.11.27",
-                "generated_at": "2026-11-27T00:00:00Z",
-                "community_telemetry_policy": "static_v2",
-                "bbox": list(region.bbox),
-                "bounds": list(region.bbox),
-            }
-        ),
-        encoding="utf-8",
+    _write_local_manifest(
+        alps_dir,
+        version="2026.11.27",
+        generated_at="2026-11-27T00:00:00Z",
+        policy="static_v2",
     )
     hybrid_summary = _build_region_summary(region, tmp_path, published)
     assert hybrid_summary["status"] == "ready"
     assert hybrid_summary["manifest_url"] == f"{prefix}/manifest.json"
     assert hybrid_summary["vector_pmtiles_url"] == f"{prefix}/vector.pmtiles"
 
-    # Stale legacy local manifest falls back to the published static_v2 R2 record
-    (alps_dir / "manifest.json").write_text(
-        json.dumps(
-            {
-                "region_id": "australian-alps",
-                "name": region.name,
-                "description": region.description,
-                "region_type": region.region_type,
-                "version": "2026.11.20",
-                "generated_at": "2026-11-20T00:00:00Z",
-                "community_telemetry_policy": "static_v1",
-                "vector_available": True,
-                "bbox": list(region.bbox),
-                "bounds": list(region.bbox),
-            }
-        ),
-        encoding="utf-8",
+    # Local-only catalog serves current static_v2 manifests and rejects retired static_v1 ones.
+    monkeypatch.delenv("PACKS_PUBLIC_BASE_URL", raising=False)
+    get_settings.cache_clear()
+    assert _build_region_summary(region, tmp_path, None)["status"] == "ready"
+    _write_local_manifest(
+        alps_dir,
+        version="2026.11.20",
+        generated_at="2026-11-20T00:00:00Z",
+        policy="static_v1",
+        vector_available=True,
     )
+    assert _build_region_summary(region, tmp_path, None)["status"] == "not_built"
+
+    # Stale legacy local manifest is ignored and falls back to the published static_v2 R2 record
+    monkeypatch.setenv("PACKS_PUBLIC_BASE_URL", "https://packs.example.com/")
+    get_settings.cache_clear()
     stale_local_summary = _build_region_summary(region, tmp_path, published)
     assert stale_local_summary["status"] == "ready"
     assert stale_local_summary["vector_pmtiles_url"] == f"{prefix}/vector.pmtiles"
+    assert stale_local_summary["vector_available"] is False
     published.community_telemetry_policy = "static_v1"
     assert _build_region_summary(region, tmp_path, published)["status"] == "not_built"
     get_settings.cache_clear()
+
+
+def test_pack_manifest_is_current_enforces_policy_and_revision() -> None:
+    from trailforge.grading.live import LIVE_FORMULA_VERSION
+    from trailforge.packs.builder import (
+        STATIC_PACK_TELEMETRY_POLICY,
+        PackManifest,
+        pack_manifest_is_current,
+    )
+    from trailforge.packs.catalog import get_pack_region
+
+    region = get_pack_region("australian-alps")
+    rev_a = uuid.uuid4()
+    rev_b = uuid.uuid4()
+
+    def _manifest(policy: str | None, revision: uuid.UUID | None = None) -> PackManifest:
+        return PackManifest(
+            region_id=region.region_id,
+            pack_id=region.region_id,
+            name=region.name,
+            description=region.description,
+            region_type=region.region_type,
+            version="2026.11.28",
+            generated_at="2026-11-28T00:00:00Z",
+            community_telemetry_policy=policy,
+            community_telemetry_revision=revision,
+            bbox=list(region.bbox),
+            bounds=list(region.bbox),
+            manifest_url="/api/packs/australian-alps/manifest.json",
+            snapshot_url="/api/packs/australian-alps/snapshot.json",
+            vector_pmtiles_url="/api/packs/australian-alps/tiles/vector.pmtiles",
+            terrain_pmtiles_url="/api/packs/australian-alps/tiles/terrain.pmtiles",
+        )
+
+    assert pack_manifest_is_current(_manifest(STATIC_PACK_TELEMETRY_POLICY), None) is True
+    assert pack_manifest_is_current(_manifest(STATIC_PACK_TELEMETRY_POLICY), rev_a) is True
+    assert pack_manifest_is_current(_manifest("static_v1"), None) is False
+    assert pack_manifest_is_current(_manifest("live_v2", rev_a), rev_a) is False
+    assert pack_manifest_is_current(_manifest(None), None) is False
+    assert pack_manifest_is_current(_manifest(LIVE_FORMULA_VERSION, rev_a), rev_a) is True
+    assert pack_manifest_is_current(_manifest(LIVE_FORMULA_VERSION, None), None) is True
+    assert pack_manifest_is_current(_manifest(LIVE_FORMULA_VERSION, rev_a), rev_b) is False
+    assert pack_manifest_is_current(_manifest(LIVE_FORMULA_VERSION, None), rev_a) is False
 
 
 def test_auth_cli_help_zero_runtime_warnings() -> None:

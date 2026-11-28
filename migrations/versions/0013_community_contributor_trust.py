@@ -30,6 +30,7 @@ def upgrade() -> None:
                        WHEN 'fallen_tree' THEN 14.0 WHEN 'track_clear' THEN 14.0
                        WHEN 'bog_hole' THEN 21.0 WHEN 'washout' THEN 30.0
                        WHEN 'locked_gate' THEN 60.0 WHEN 'private_property' THEN 90.0
+                       ELSE 14.0
                    END AS half_life
             FROM condition_reports
             WHERE (status IN ('active', 'stale') AND (
@@ -111,6 +112,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """Restore previous schema columns.
+
+    Downgrade is intentionally lossy: it cannot restore cleared live segment grades,
+    prior vote-derived report resolutions, or dropped ``community_trusted_at``
+    attestations. Restore from backup or re-run live grading after rolling back.
+    """
     op.add_column(
         "condition_reports",
         sa.Column("eligible_resolve_count", sa.Integer(), nullable=False, server_default="0"),

@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 from sqlalchemy import Select, func, literal, null, or_, select, true
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from trailforge.auth.community_trust import has_active_attestation
 from trailforge.db.models import (
@@ -23,6 +23,7 @@ from trailforge.reports.decay import (
     MIN_RESOLVE_VOTES,
     REPORT_TYPE_LABELS,
     VALID_REPORT_TYPES,
+    _as_utc,
     build_osm_links,
     compute_expires_at,
     evaluate_report_decay,
@@ -169,6 +170,7 @@ def _with_vote_assessment(
         )
 
     vote = ConditionReportVote
+    voter = aliased(User, name="voter")
     eligible = (
         select(
             func.count().filter(vote.vote_type == "confirm").label("eligible_confirm_count"),
@@ -178,10 +180,10 @@ def _with_vote_assessment(
             .label("last_confirmed_at"),
         )
         .select_from(vote)
-        .join(User, User.id == vote.user_id)
+        .join(voter, voter.id == vote.user_id)
         .where(
             vote.report_id == ConditionReport.id,
-            has_active_attestation(vote.created_at),
+            has_active_attestation(vote.created_at, user_model=voter),
         )
         .correlate(ConditionReport)
         .lateral("eligible_report_votes")
@@ -219,16 +221,14 @@ def _load_current_user_votes(
 
 
 def _effective_reference_created_at(report: ConditionReport) -> datetime:
-    """Return earliest of ``created_at`` and ``observed_at`` so backdated reports decay."""
+    """Return earliest of ``created_at`` and ``observed_at`` in UTC so backdated reports decay."""
     created = report.created_at
     observed = report.observed_at
     if observed is None:
-        return created
+        return _as_utc(created)
     if created is None:
-        return observed
-    c_utc = created.astimezone(UTC) if created.tzinfo else created.replace(tzinfo=UTC)
-    o_utc = observed.astimezone(UTC) if observed.tzinfo else observed.replace(tzinfo=UTC)
-    return min(c_utc, o_utc)
+        return _as_utc(observed)
+    return min(_as_utc(created), _as_utc(observed))
 
 
 def serialize_condition_report(
@@ -263,7 +263,8 @@ def serialize_condition_report(
     osm_edit_url = report.osm_edit_url or links["osm_edit_url"]
     title, notes = unpack_report_description(report.description, report.report_type)
     label = REPORT_TYPE_LABELS.get(report.report_type, report.report_type)  # type: ignore[arg-type]
-    freshness_reference = max(base_ts, last_confirmed_at) if last_confirmed_at else base_ts
+    confirmed_utc = _as_utc(last_confirmed_at) if last_confirmed_at is not None else None
+    freshness_reference = max(base_ts, confirmed_utc) if confirmed_utc is not None else base_ts
 
     return {
         "id": str(report.id),

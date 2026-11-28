@@ -826,7 +826,10 @@ def _write_region_snapshot_streaming(
         for start in range(0, len(resolved_track_ids), batch_size):
             chunk_ids = resolved_track_ids[start : start + batch_size]
             details = get_track_details_batch(
-                session, chunk_ids, include_community=include_community
+                session,
+                chunk_ids,
+                include_community=include_community,
+                include_vote_assessment=False,
             )
             for detail in details:
                 track_dict = detail.model_dump(mode="json")
