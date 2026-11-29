@@ -22,6 +22,7 @@ import {
   AU_PLACES_ATTRIBUTION,
   DEFAULT_VECTOR_BASEMAP_ATTRIBUTION,
   DEFAULT_VECTOR_BASEMAP_URL,
+  VECTOR_BASEMAP_ALL_LAYER_IDS,
   VECTOR_BASEMAP_SOURCE_ID,
   buildVectorBasemapBottomLayers,
 } from "./style/basemapVector";
@@ -477,6 +478,7 @@ export interface BuildStyleOptions {
   assetsOrigin?: string;
   selectedTrackId?: string | null;
   selectedClosureId?: string | number | null;
+  deferVectorBasemap?: boolean;
 }
 
 function buildStyleSources(options: {
@@ -485,6 +487,7 @@ function buildStyleSources(options: {
   effectiveAssetsOrigin?: string;
   useVectorPmtiles: boolean;
   useTerrainPmtiles: boolean;
+  mountVectorBasemap: boolean;
 }): Record<string, SourceSpecification> {
   const {
     tileManifest,
@@ -492,6 +495,7 @@ function buildStyleSources(options: {
     effectiveAssetsOrigin,
     useVectorPmtiles,
     useTerrainPmtiles,
+    mountVectorBasemap,
   } = options;
 
   const sources: Record<string, SourceSpecification> = {
@@ -523,10 +527,6 @@ function buildStyleSources(options: {
       maxzoom: 19,
       attribution: "Tiles © Esri — World Imagery",
     },
-    [VECTOR_BASEMAP_SOURCE_ID]: resolveVectorBasemapSource(
-      tileManifest,
-      origin
-    ),
     "offline-graticule": {
       type: "geojson",
       data: buildOfflineGraticuleGeoJson(),
@@ -568,6 +568,10 @@ function buildStyleSources(options: {
     "tf-user-pins": { type: "geojson", data: EMPTY_FEATURE_COLLECTION },
     "tf-search-pin": { type: "geojson", data: EMPTY_FEATURE_COLLECTION },
   };
+
+  if (mountVectorBasemap) {
+    sources[VECTOR_BASEMAP_SOURCE_ID] = resolveVectorBasemapSource(tileManifest, origin);
+  }
 
   if (useVectorPmtiles && tileManifest) {
     sources["tf-vector"] = {
@@ -723,7 +727,7 @@ function buildBasemapFoundationLayers(options: {
  * Build the MapLibre GL JS 5 StyleSpecification for TrailForge (Slice 03 + Option A + Option C).
  * - Mounts `trailforge_vector.pmtiles` & `trailforge_terrain.pmtiles` when available.
  * - Mounts self-hosted SDF glyphs, Pan-Australia places/regions, and major highways cleanly offline.
- * - Mounts split-stack OpenMapTiles vector basemap (`tf-vector-basemap`) with zero tile fetches when hidden.
+ * - Mounts the split-stack OpenMapTiles basemap only for the selected Vector mode.
  * - Automatically falls back to live GeoJSON sources when PMTiles are unavailable.
  */
 export function buildTrailForgeStyle(
@@ -737,6 +741,7 @@ export function buildTrailForgeStyle(
     assetsOrigin,
     selectedTrackId = null,
     selectedClosureId = null,
+    deferVectorBasemap = false,
   } = options;
 
   const effectiveAssetsOrigin = assetsOrigin ?? origin;
@@ -744,6 +749,7 @@ export function buildTrailForgeStyle(
   const showOpenTopo = initialBasemap === "opentopo";
   const showSat = initialBasemap === "satellite";
   const showVector = initialBasemap === "vector";
+  const mountVectorBasemap = showVector && !deferVectorBasemap;
 
   const useVectorPmtiles = Boolean(
     tileManifest?.vector_available && tileManifest.vector_url
@@ -759,6 +765,7 @@ export function buildTrailForgeStyle(
     effectiveAssetsOrigin,
     useVectorPmtiles,
     useTerrainPmtiles,
+    mountVectorBasemap,
   });
 
   const gradeColor = buildGradeColorExpression();
@@ -814,10 +821,13 @@ export function buildTrailForgeStyle(
     }),
   ];
 
+  const optionalVectorLayers = new Set<string>(VECTOR_BASEMAP_ALL_LAYER_IDS);
   return {
     version: 8,
     glyphs: resolveGlyphsUrl(effectiveAssetsOrigin),
     sources,
-    layers: styleLayers,
+    layers: mountVectorBasemap
+      ? styleLayers
+      : styleLayers.filter((layer) => !optionalVectorLayers.has(layer.id)),
   };
 }

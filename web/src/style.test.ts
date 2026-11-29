@@ -753,13 +753,45 @@ describe("MapLibre 5 PMTiles & offline fallback style builder", () => {
       expect((byId.get(id)?.layout as { visibility?: string })?.visibility).toBe("none");
     }
 
-    // Zero network cost on non-vector basemaps: every tf-vbase-* layer is hidden
-    const topoById = new Map(pmtilesTopoStyle.layers.map((l) => [l.id, l]));
-    for (const id of VECTOR_BASEMAP_ALL_LAYER_IDS) {
-      expect(
-        (topoById.get(id)?.layout as { visibility?: string })?.visibility,
-        `Expected ${id} hidden on opentopo basemap`
-      ).toBe("none");
+    // Omit the source as well as its layers so MapLibre never loads unused TileJSON.
+    const inactiveStyles = [
+      pmtilesTopoStyle,
+      buildTrailForgeStyle({
+        initialBasemap: "offline-topo",
+        layers: createInitialLayerState(),
+        tileManifest: SAMPLE_MANIFEST,
+      }),
+      buildTrailForgeStyle({
+        initialBasemap: "satellite",
+        layers: createInitialLayerState(),
+        tileManifest: {
+          ...SAMPLE_MANIFEST,
+          vector_basemap_url: "https://tiles.example.com/planet",
+        },
+      }),
+    ];
+    for (const inactiveStyle of inactiveStyles) {
+      expect(validateStyleMin(inactiveStyle)).toEqual([]);
+      expect(inactiveStyle.sources[VECTOR_BASEMAP_SOURCE_ID]).toBeUndefined();
+      const layerIds = new Set(inactiveStyle.layers.map((layer) => layer.id));
+      for (const id of VECTOR_BASEMAP_ALL_LAYER_IDS) {
+        expect(layerIds.has(id)).toBe(false);
+      }
+      expect(inactiveStyle.sources["tf-vector"]).toBeDefined();
+      expect(inactiveStyle.sources["tf-terrain-dem"]).toBeDefined();
+    }
+    for (const basemap of ["opentopo", "osm", "satellite", "offline-topo"] as const) {
+      const miniStyle = buildCourseMiniMapStyle(
+        basemap,
+        { type: "FeatureCollection", features: [] },
+        { type: "FeatureCollection", features: [] },
+        SAMPLE_MANIFEST,
+        "http://localhost:5173"
+      );
+      expect(validateStyleMin(miniStyle)).toEqual([]);
+      expect(miniStyle.sources["mini-vector-basemap"]).toBeUndefined();
+      expect(miniStyle.layers.some((layer) => layer.id.startsWith("mini-vbase-"))).toBe(false);
+      expect(miniStyle.sources["mini-vector"]).toBeDefined();
     }
 
     // Toggling Major Highways & Places/Regions OFF while on Vector basemap hides tf-vbase-road-name & tf-vbase-place-suburb
