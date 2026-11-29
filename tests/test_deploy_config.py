@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -223,27 +224,21 @@ def test_release_images_workflow_multiarch_oci_and_prerelease_guard() -> None:
         assert "type=gha" in str(build_with["cache-from"])
         assert "type=gha" in str(build_with["cache-to"])
 
-    # Optional Railway instant redeploy job: stable releases only, secret-gated, pinned CLI
+    # Optional Railway deployment job uses the project token and no checkout or installer.
     assert jobs["resolve-tag"]["permissions"] == {}
     assert "deploy-railway" in jobs
     deploy_job = jobs["deploy-railway"]
     assert deploy_job["permissions"] == {}
     assert set(deploy_job["needs"]) == {"resolve-tag", "build-backend"}
     assert "needs.resolve-tag.outputs.is_stable == 'true'" in str(deploy_job["if"])
-    assert len(deploy_job["steps"]) >= 2
-    install_step, deploy_step = deploy_job["steps"][0], deploy_job["steps"][1]
-    assert "RAILWAY_TOKEN" not in (install_step.get("env") or {})
-    install_run = str(install_step["run"])
-    assert "sha256sum -c -" in install_run
-    assert "install.sh" not in install_run
-    assert re.fullmatch(r"[a-f0-9]{64}", str(install_step["env"]["RAILWAY_CLI_SHA256"]))
+    deploy_step, = deploy_job["steps"]
+    assert "uses" not in deploy_step
     assert deploy_step["env"]["RAILWAY_TOKEN"] == "${{ secrets.RAILWAY_TOKEN }}"
+    assert deploy_step["env"]["RAILWAY_SERVICES"] == "${{ vars.RAILWAY_SERVICES || 'api worker' }}"
     deploy_run = str(deploy_step["run"])
-    assert 'if [ -z "${RAILWAY_TOKEN}" ]' in deploy_run
-    assert "set -f" in deploy_run
-    assert 'railway redeploy --service "${svc}" --from-source --yes' in deploy_run
-    assert 'railway deployment list --service "${svc}"' in deploy_run
-    assert "SUCCESS)" in deploy_run
+    assert 'HTTPSConnection("backboard.railway.com", timeout=10)' in deploy_run
+    assert "serviceInstanceDeployV2(" in deploy_run
+    assert "deployment(id: $deploymentId)" in deploy_run
 
     # Optional Cloudflare Worker static-assets deploy job: stable releases only, secret-gated
     assert "deploy-cloudflare-worker" in jobs
@@ -260,6 +255,22 @@ def test_release_images_workflow_multiarch_oci_and_prerelease_guard() -> None:
     assert cf_deploy_step["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
     assert cf_deploy_step["env"]["CLOUDFLARE_ACCOUNT_ID"] == "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}"
     cf_run = str(cf_deploy_step["run"])
+    tool_dir = "deploy/cloudflare/wrangler"
+    install = next(step for step in cf_job["steps"] if step.get("working-directory") == tool_dir)
+    assert "npm ci --ignore-scripts" in install["run"]
+    assert cf_job["steps"].index(install) < cf_job["steps"].index(cf_deploy_step)
+    for step in cf_job["steps"]:
+        if step is not cf_deploy_step:
+            assert "CLOUDFLARE_API_TOKEN" not in (step.get("env") or {})
+    assert f"{tool_dir}/node_modules/.bin/wrangler deploy" in cf_run
+    assert not re.search(r"\b(?:npm|npx)\b", cf_run)
+    lock = json.loads((REPO_ROOT / tool_dir / "package-lock.json").read_text())
+    packages = lock["packages"]
+    assert packages["node_modules/wrangler"]["version"] == packages[""]["dependencies"]["wrangler"]
+    assert all(
+        package["integrity"].startswith("sha512-")
+        for path, package in packages.items() if path
+    )
     assert "--keep-vars" in cf_run
     assert '"worker-entry.js"' in cf_run
     assert '"single-page-application"' in cf_run
