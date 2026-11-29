@@ -245,6 +245,26 @@ def test_release_images_workflow_multiarch_oci_and_prerelease_guard() -> None:
     assert 'railway deployment list --service "${svc}"' in deploy_run
     assert "SUCCESS)" in deploy_run
 
+    # Optional Cloudflare Worker static-assets deploy job: stable releases only, secret-gated
+    assert "deploy-cloudflare-worker" in jobs
+    cf_job = jobs["deploy-cloudflare-worker"]
+    assert cf_job["permissions"] == {}
+    assert set(cf_job["needs"]) == {"resolve-tag", "build-web"}
+    assert "needs.resolve-tag.outputs.is_stable == 'true'" in str(cf_job["if"])
+    for step in cf_job["steps"]:
+        if "uses" in step:
+            assert re.fullmatch(r"[a-zA-Z0-9_./-]+@[a-f0-9]{40}", step["uses"])
+    build_step = next(s for s in cf_job["steps"] if "Build production web PWA" in s["name"])
+    assert "CLOUDFLARE_API_TOKEN" not in (build_step.get("env") or {})
+    cf_deploy_step = next(s for s in cf_job["steps"] if "Deploy web PWA" in s["name"])
+    assert cf_deploy_step["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
+    assert cf_deploy_step["env"]["CLOUDFLARE_ACCOUNT_ID"] == "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}"
+    cf_run = str(cf_deploy_step["run"])
+    assert "--keep-vars" in cf_run
+    assert '"worker-entry.js"' in cf_run
+    assert '"single-page-application"' in cf_run
+    assert '"/.well-known/oauth-*"' in cf_run
+
 
 @requires_repo_checkout
 def test_build_ignore_files_exclude_private_gis_and_keep_fixtures() -> None:

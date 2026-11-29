@@ -160,6 +160,18 @@ When running `api` and `worker` on `ghcr.io/jremick/trailforge-backend:latest`, 
    *(Replace `RAILWAY_API_ORIGIN` with your Railway `api` service HTTPS origin, with no trailing slash. `ORIGIN_SHARED_SECRET` is injected as `X-TrailForge-Origin-Secret` on every proxied request so direct hits to Railway are blocked with `403`.)*
 4. Attach your custom domain `trails.example.com` to the Pages project. Same-origin `/api/*` requests now forward `CF-Connecting-IP`, `X-TrailForge-Origin-Secret`, `Cookie`, `Authorization`, and `Range` headers cleanly while preserving `Set-Cookie`, rewriting upstream `307` redirect `Location` headers back to `https://trails.example.com`, emitting global security response headers, and streaming unbuffered `206 Partial Content` slices.
 
+#### Alternative: Cloudflare Worker with Static Assets & Automatic Release Deploys
+
+If you host the frontend as a **Cloudflare Worker with Static Assets** (using [`deploy/cloudflare/worker-entry.js`](../cloudflare/worker-entry.js) + `web/dist` with `ASSETS` binding, `not_found_handling = "single-page-application"`, and `run_worker_first = ["/api", "/api/*", "/mcp", "/mcp/*", "/.well-known/oauth-*"]`), [`.github/workflows/release-images.yml`](../../.github/workflows/release-images.yml) can automatically deploy every stable `v*` tag alongside Railway:
+
+1. Create a scoped Cloudflare API Token (`Account → Workers Scripts: Edit`, `Account → Account Settings: Read`, and `Zone → Workers Routes: Edit` + `Zone → DNS: Edit` if managing custom domains) and add two repository secrets in GitHub (**Settings → Secrets and variables → Actions**):
+   - `CLOUDFLARE_API_TOKEN`
+   - `CLOUDFLARE_ACCOUNT_ID`
+2. Optionally set repository variables:
+   - `CLOUDFLARE_WORKER_NAME` (defaults to `trailforge`)
+   - `CLOUDFLARE_WORKER_DOMAINS` (comma-separated custom domains, e.g. `trails.example.com,www.trails.example.com`)
+3. Deployments always pass `--keep-vars` so dashboard-configured `RAILWAY_API_ORIGIN` and `ORIGIN_SHARED_SECRET` are never overwritten.
+
 ### 3.3 Cloudflare WAF, Rate Limits, R2 Cache Rule & Traffic Metrics
 
 Follow the [Cloudflare configuration guide](../cloudflare/waf-rules.md) to set up these controls and metrics.

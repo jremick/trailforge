@@ -282,3 +282,98 @@ jobs:
               exit 1
             fi
           done
+
+  deploy-cloudflare-worker:
+    name: Deploy Frontend PWA to Cloudflare Worker (Optional)
+    needs: [resolve-tag, build-web]
+    if: ${{ needs.resolve-tag.outputs.is_stable == 'true' }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check whether Cloudflare deploy secrets are configured
+        id: cf-gate
+        env:
+          HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          set -euo pipefail
+          if [ "${HAS_CF_TOKEN}" = "true" ] && [ "${HAS_CF_ACCOUNT}" = "true" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is not configured; skipping automatic Cloudflare Worker deploy."
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Checkout release tag
+        if: steps.cf-gate.outputs.enabled == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-tag.outputs.checkout_ref }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        if: steps.cf-gate.outputs.enabled == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build production web PWA bundle (no secrets in env)
+        if: steps.cf-gate.outputs.enabled == 'true'
+        working-directory: web
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+
+      - name: Deploy web PWA + proxy Worker to Cloudflare (preserving dashboard vars & secrets)
+        if: steps.cf-gate.outputs.enabled == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_WORKER_NAME: ${{ vars.CLOUDFLARE_WORKER_NAME || 'trailforge' }}
+          CLOUDFLARE_WORKER_DOMAINS: ${{ vars.CLOUDFLARE_WORKER_DOMAINS || '' }}
+          RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+          WRANGLER_VERSION: "4.85.0"
+        run: |
+          set -euo pipefail
+          set -f
+          cfg_path="${RUNNER_TEMP}/trailforge-wrangler.json"
+          python3 - "${cfg_path}" <<'PY'
+          import json, os, pathlib, re, sys
+
+          out_path = pathlib.Path(sys.argv[1])
+          workspace = pathlib.Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+          worker_name = os.environ["CLOUDFLARE_WORKER_NAME"].strip() or "trailforge"
+          raw_domains = os.environ.get("CLOUDFLARE_WORKER_DOMAINS", "").strip()
+          domains = [d for d in re.split(r"[,\s]+", raw_domains) if d]
+
+          cfg = {
+              "name": worker_name,
+              "main": str(workspace / "deploy" / "cloudflare" / "worker-entry.js"),
+              "compatibility_date": "2025-11-01",
+              "keep_vars": True,
+              "assets": {
+                  "directory": str(workspace / "web" / "dist"),
+                  "binding": "ASSETS",
+                  "not_found_handling": "single-page-application",
+                  "run_worker_first": [
+                      "/api",
+                      "/api/*",
+                      "/mcp",
+                      "/mcp/*",
+                      "/.well-known/oauth-*",
+                  ],
+              },
+          }
+          if domains:
+              cfg["routes"] = [{"pattern": d, "custom_domain": True} for d in domains]
+
+          out_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+          PY
+
+          npx --yes "wrangler@${WRANGLER_VERSION}" deploy \
+            -c "${cfg_path}" \
+            --keep-vars \
+            --message "TrailForge ${RELEASE_TAG}: automated release deploy"

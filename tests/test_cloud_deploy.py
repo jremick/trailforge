@@ -44,6 +44,7 @@ CLOUD_DEPLOY_FILES = (
     "deploy/railway/env.railway.example",
     "deploy/cloudflare/r2-cors.json",
     "deploy/cloudflare/pages-proxy-worker.js",
+    "deploy/cloudflare/worker-entry.js",
     "deploy/cloudflare/waf-rules.md",
     ".env.example",
     "docker-compose.yml",
@@ -167,23 +168,34 @@ def test_cloudflare_pages_proxy_worker_syntax_and_headers() -> None:
     assert "503" in source
     assert "no-store" in source
 
+    entry_path = REPO_ROOT / "deploy" / "cloudflare" / "worker-entry.js"
+    assert entry_path.is_file(), "Missing deploy/cloudflare/worker-entry.js"
+    entry_source = entry_path.read_text(encoding="utf-8")
+    assert 'from "./pages-proxy-worker.js"' in entry_source
+    assert "env.ASSETS.fetch(request)" in entry_source
+
     node_bin = shutil.which("node")
     if node_bin is not None:
-        res = subprocess.run(
-            [node_bin, "--check", str(worker_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert res.returncode == 0, f"node --check failed:\n{res.stdout}\n{res.stderr}"
+        for js_file in (worker_path, entry_path):
+            res = subprocess.run(
+                [node_bin, "--check", str(js_file)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res.returncode == 0, (
+                f"node --check failed on {js_file.name}:\n{res.stdout}\n{res.stderr}"
+            )
 
         # Runtime proof (M-2, H-1, M-3): 307 Location rewrites internal Railway host -> client
         # origin, injects X-TrailForge-Origin-Secret (stripping client spoofs), and emits
         # global security headers on proxied & error responses.
         worker_uri = worker_path.resolve().as_uri()
+        entry_uri = entry_path.resolve().as_uri()
         node_script = f"""
 import assert from "node:assert/strict";
 import {{ onRequest }} from {json.dumps(worker_uri)};
+import workerEntry from {json.dumps(entry_uri)};
 
 const captured = [];
 globalThis.fetch = async (url, init) => {{
@@ -275,6 +287,39 @@ const errBody = await res4.text();
 assert.ok(!errBody.includes("up.railway.app"));
 assert.equal(res4.headers.get("x-content-type-options"), "nosniff");
 assert.equal(res4.headers.get("x-frame-options"), "DENY");
+
+// 5. Worker + Static Assets entrypoint delegates static assets to env.ASSETS and proxies /api/*
+let assetCalls = 0;
+const workerEnv = {{
+  ...env,
+  ASSETS: {{
+    fetch: async () => {{
+      assetCalls += 1;
+      return new Response("<html>ok</html>", {{
+        status: 200,
+        headers: {{ "Content-Type": "text/html" }},
+      }});
+    }},
+  }},
+}};
+const ctx = {{ waitUntil() {{}} }};
+const resAsset = await workerEntry.fetch(
+  new Request("https://trails.example.com/"),
+  workerEnv,
+  ctx,
+);
+assert.equal(assetCalls, 1);
+assert.equal(resAsset.status, 200);
+assert.equal(await resAsset.text(), "<html>ok</html>");
+const resApi = await workerEntry.fetch(
+  new Request("https://trails.example.com/api/health"),
+  workerEnv,
+  ctx,
+);
+assert.equal(assetCalls, 1);
+assert.equal(resApi.status, 200);
+assert.equal(resApi.headers.get("x-content-type-options"), "nosniff");
+assert.deepEqual(await resApi.json(), {{ ok: true }});
 """
         runtime_res = subprocess.run(
             [node_bin, "--input-type=module", "-e", node_script],
