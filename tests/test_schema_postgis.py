@@ -13,8 +13,10 @@ from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, inspect, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.schema import CreateSchema
 
 from trailforge.api.main import create_app
+from trailforge.db.base import Base
 from trailforge.db.session import check_db_health
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
@@ -100,6 +102,29 @@ EXPECTED_TRGM_INDEXES = frozenset(
         "ix_capad_parks_name_trgm",
     }
 )
+
+
+@pytest.mark.integration
+def test_metadata_creates_single_poi_trigram_index(postgis_engine: Engine) -> None:
+    schema = f"metadata_{uuid.uuid4().hex}"
+    # Keep metadata creation separate from the migrated public schema. Closing
+    # the connection rolls back the scratch schema and all metadata DDL.
+    with postgis_engine.connect() as conn:
+        conn.execute(CreateSchema(schema))
+        conn.execute(
+            text("SELECT set_config('search_path', :search_path, true)"),
+            {"search_path": f"{schema}, public"},
+        )
+        Base.metadata.create_all(conn, checkfirst=False)
+        index_defs = conn.scalars(
+            text(
+                "SELECT indexdef FROM pg_indexes WHERE schemaname = :schema "
+                "AND tablename = 'pois' AND indexname = 'ix_pois_name_trgm'"
+            ),
+            {"schema": schema},
+        ).all()
+        assert len(index_defs) == 1
+        assert "USING gin (name gin_trgm_ops)" in index_defs[0]
 
 
 @pytest.mark.integration

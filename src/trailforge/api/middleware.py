@@ -36,7 +36,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from trailforge.config import Settings, get_settings
-from trailforge.mcp.context import extract_bare_origin
+from trailforge.mcp.context import extract_bare_origin, mcp_cors_allow_origin
 
 logger = logging.getLogger(__name__)
 
@@ -1080,9 +1080,10 @@ class PathAwareCORSMiddleware:
     - On Bearer-only / public OAuth & discovery paths (``/mcp``, ``/mcp/*``,
       ``/.well-known/oauth-*``, ``/api/oauth/{token,register,revoke}``):
       bypasses credentialed Starlette ``CORSMiddleware`` so cross-origin MCP clients receive
-      clean non-credentialed CORS headers (reflected sanitized bare origin or ``*``) and
+      clean non-credentialed CORS headers (a validated origin or ``*``) and
       ``Access-Control-Expose-Headers`` across ``200``, ``204``, ``401``, ``403``, ``413``,
       and ``429`` responses without duplicate ``Access-Control-Allow-Origin`` headers.
+      Malformed Origin headers are rejected before dispatch.
     - On all other paths (including cookie-bearing ``/api/*`` and ``/api/oauth/authorize``):
       delegates unchanged to Starlette's ``CORSMiddleware`` with ``allow_credentials=True``
       and configured ``allow_origins``.
@@ -1117,13 +1118,14 @@ class PathAwareCORSMiddleware:
             return
 
         req_headers = Headers(scope=scope)
-        raw_origin = (req_headers.get("origin") or "").strip()
-        bare_origin = extract_bare_origin(raw_origin) if raw_origin else None
-        allow_origin = (
-            bare_origin
-            if (bare_origin is not None and bare_origin == raw_origin.lower())
-            else "*"
-        )
+        allow_origin = mcp_cors_allow_origin(req_headers.getlist("origin"))
+        if allow_origin is None:
+            response = JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"detail": "Invalid Origin header"},
+            )
+            await response(scope, receive, send)
+            return
         if mcp_route:
             allow_methods = "GET, POST, DELETE, OPTIONS"
         elif oauth_public_route:

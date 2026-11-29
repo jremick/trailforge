@@ -9,7 +9,7 @@ import logging
 import os
 import re
 import uuid
-from collections.abc import Awaitable, Callable, Generator, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any, Final, Literal, Protocol
@@ -248,15 +248,33 @@ def extract_bare_origin(url: str) -> str | None:
     raw = (url or "").strip()
     if not raw or any(ch in raw for ch in ("\r", "\n", '"', "'", "\\")):
         return None
-    parts = urlsplit(raw)
+    try:
+        parts = urlsplit(raw)
+        _ = parts.port  # urllib validates ports on attribute access.
+    except ValueError:
+        return None
     if parts.scheme.lower() not in ("http", "https"):
         return None
-    if not parts.netloc or "@" in parts.netloc:
+    if not parts.hostname or "@" in parts.netloc:
         return None
     host_port = parts.netloc.strip()
-    if not is_valid_host_header(host_port):
+    if host_port.endswith(":") or not is_valid_host_header(host_port):
         return None
     return f"{parts.scheme.lower()}://{host_port}"
+
+
+def mcp_cors_allow_origin(origins: Sequence[str]) -> str | None:
+    """Return the non-credentialed CORS value, or ``None`` for an invalid Origin header."""
+    if not origins:
+        return "*"
+    if len(origins) != 1:
+        return None
+    raw = origins[0].strip(" \t")
+    if raw == "null":
+        # Opaque browser origins can use these non-credentialed endpoints.
+        return "*"
+    origin = extract_bare_origin(raw)
+    return raw if origin is not None and origin.lower() == raw.lower() else None
 
 
 def get_mcp_csp_tile_domains(

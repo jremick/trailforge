@@ -53,6 +53,7 @@ from trailforge.feeds import sync_from_fixtures
 from trailforge.grading.live import recompute_live_grades
 from trailforge.ingestion.connectors.fixtures import load_corridor_fixtures
 from trailforge.ingestion.pipeline import ingest_corridor_dataset
+from trailforge.mcp import context as mcp_context
 from trailforge.mcp.resources import MCP_APP_MIME_TYPE, MCP_APP_URI
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -412,6 +413,41 @@ def test_sc10_mcp_rate_limit_body_cap_origin_secret_and_kill_switch() -> None:
             ).status_code
             == 404
         )
+
+
+def test_invalid_origins_are_rejected_by_the_mounted_cors_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _make_offline_app(settings=Settings(rate_limit_enabled=False))
+
+    def fail_to_parse_origin(_url: str) -> None:
+        raise ValueError("Synthetic URL parser failure")
+
+    with TestClient(app) as client:
+        repeated = client.options(
+            "/mcp",
+            headers=[
+                ("Origin", "https://first-client.example.test"),
+                ("Origin", "https://second-client.example.test"),
+            ],
+        )
+        assert repeated.status_code == 400
+        assert "access-control-allow-origin" not in repeated.headers
+
+        monkeypatch.setattr(mcp_context, "urlsplit", fail_to_parse_origin)
+        for method, path in (
+            ("POST", "/mcp"),
+            ("OPTIONS", "/mcp/auth"),
+            ("GET", "/.well-known/oauth-authorization-server"),
+            ("OPTIONS", "/api/oauth/token"),
+        ):
+            response = client.request(
+                method, path, headers={"Origin": "https://client.example.test"},
+            )
+            assert response.status_code == 400
+            assert response.json() == {"detail": "Invalid Origin header"}
+            assert "access-control-allow-origin" not in response.headers
+            assert "access-control-allow-credentials" not in response.headers
 
 
 def test_cross_origin_mcp_cors_cookie_csrf_and_real_built_explorer_html() -> None:
