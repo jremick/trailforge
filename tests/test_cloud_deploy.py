@@ -6,7 +6,6 @@ import json
 import re
 import shutil
 import subprocess
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +37,7 @@ HARDENING_ENV_VARS = (
 )
 
 CLOUD_DEPLOY_FILES = (
-    "railway.toml",
+    ".railway/railway.ts",
     "deploy/railway/railway.ts.example",
     "deploy/railway/README.md",
     "deploy/railway/env.railway.example",
@@ -77,37 +76,31 @@ def _compose_api_env(path: Path) -> dict[str, str]:
 
 
 @requires_repo_checkout
-def test_railway_toml_valid_and_binds_dynamic_port() -> None:
-    toml_path = REPO_ROOT / "railway.toml"
-    assert toml_path.is_file(), "Missing railway.toml at repository root"
+def test_railway_iac_matches_former_toml_and_binds_dynamic_port() -> None:
+    assert not (REPO_ROOT / "railway.toml").exists()
 
-    cfg = tomllib.loads(toml_path.read_text(encoding="utf-8"))
-
-    build = cfg["build"]
-    assert build["builder"] == "DOCKERFILE"
-    assert build["dockerfilePath"] == "Dockerfile"
-
-    deploy = cfg["deploy"]
-    pre_deploy = deploy["preDeployCommand"]
-    assert isinstance(pre_deploy, list) and any("alembic upgrade head" in cmd for cmd in pre_deploy)
-    start_cmd = deploy["startCommand"]
-    assert "alembic upgrade head" not in start_cmd
-    assert "uvicorn trailforge.api.main:app" in start_cmd
-    assert "--host 0.0.0.0" in start_cmd
-    assert "${PORT:-8000}" in start_cmd
-
-    assert deploy["healthcheckPath"] == "/api/health"
-    assert deploy["healthcheckTimeout"] == 120
-    assert deploy["restartPolicyType"] == "ON_FAILURE"
-    assert deploy["restartPolicyMaxRetries"] == 5
-
-    iac_path = REPO_ROOT / "deploy" / "railway" / "railway.ts.example"
-    assert iac_path.is_file(), "Missing deploy/railway/railway.ts.example"
+    iac_path = REPO_ROOT / ".railway" / "railway.ts"
+    assert iac_path.is_file(), "Missing .railway/railway.ts"
     iac_text = iac_path.read_text(encoding="utf-8")
-    assert "defineRailway" in iac_text
-    assert "preDeploy:" in iac_text
-    assert "alembic upgrade head" in iac_text
+
+    assert 'export const partial = "api"' in iac_text
+    assert "builder:" not in iac_text
+    assert "preDeploy:" not in iac_text
+    assert "start:" not in iac_text
     assert 'healthcheckPath: "/api/health"' in iac_text
+    assert "healthcheckTimeout: 300" in iac_text
+    assert "preDeployTimeoutSeconds: 600" in iac_text
+    assert 'restartPolicyType: "ON_FAILURE"' in iac_text
+    assert "restartPolicyMaxRetries: 5" in iac_text
+
+    example_path = REPO_ROOT / "deploy" / "railway" / "railway.ts.example"
+    assert example_path.is_file(), "Missing deploy/railway/railway.ts.example"
+    example_text = example_path.read_text(encoding="utf-8")
+    assert "defineRailway" in example_text
+    assert "preDeploy:" in example_text
+    assert "alembic upgrade head" in example_text
+    assert 'healthcheckPath: "/api/health"' in example_text
+    assert "healthcheckTimeout: 300" in example_text
 
 
 @requires_repo_checkout

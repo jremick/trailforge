@@ -11,18 +11,31 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
+from trailforge.db.migration_ddl import add_column_exact
+
 revision: str = "0013_community_contributor_trust"
 down_revision: str | Sequence[str] | None = "0012_oauth_code_session_version"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _has_column(table_name: str, column_name: str) -> bool:
+    inspector = sa.inspect(op.get_bind())
+    return any(column["name"] == column_name for column in inspector.get_columns(table_name))
+
+
 def upgrade() -> None:
-    op.add_column("users", sa.Column("community_trusted_at", sa.DateTime(timezone=True)))
+    add_column_exact(
+        "users",
+        sa.Column("community_trusted_at", sa.DateTime(timezone=True)),
+        if_not_exists=True,
+    )
 
     # Every report that automatic voting could have marked resolved or stale is
     # assessed again against its natural age. Explicit hidden states remain in force.
-    op.execute("""
+    # A re-run happens after eligible_resolve_count has already been dropped.
+    if _has_column("condition_reports", "eligible_resolve_count"):
+        op.execute("""
         WITH dates AS (
             SELECT id, LEAST(created_at, observed_at) AS report_at,
                    CASE report_type
@@ -57,7 +70,7 @@ def upgrade() -> None:
         FROM dates
         WHERE report.id = dates.id
     """)
-    op.drop_column("condition_reports", "eligible_resolve_count")
+    op.drop_column("condition_reports", "eligible_resolve_count", if_exists=True)
 
     # No existing account is automatically trusted. Restore the terrain/weather
     # values on every segment whose stored results contained historical telemetry.
@@ -118,8 +131,9 @@ def downgrade() -> None:
     prior vote-derived report resolutions, or dropped ``community_trusted_at``
     attestations. Restore from backup or re-run live grading after rolling back.
     """
-    op.add_column(
+    add_column_exact(
         "condition_reports",
         sa.Column("eligible_resolve_count", sa.Integer(), nullable=False, server_default="0"),
+        if_not_exists=True,
     )
-    op.drop_column("users", "community_trusted_at")
+    op.drop_column("users", "community_trusted_at", if_exists=True)

@@ -14,7 +14,7 @@ Anonymous visitors can browse tracks, live difficulty grades, closures, elevatio
 | Vector/Terrain `PMTiles` & Offline Packs | Cloudflare R2 (Free: 10 GB, 10M reads, **$0 egress**) | **$0** | HTTP `206 Partial Content` tile streaming & `.tar.gz` downloads offloaded from Railway |
 | Edge DDoS, Rate Limiting & Traffic Metrics | Cloudflare Free WAF + zone analytics | **$0** | Edge IP throttling, Bot Fight Mode, request volume and bandwidth |
 | Service 1: `postgis` | Railway (`imresamu/postgis:16-3.4`, `/var/lib/postgresql/data`) | Included in Hobby | Lean PostgreSQL 16 + PostGIS 3.4 on private network |
-| Service 2: `api` | Railway (`Dockerfile` / `railway.toml` or GHCR image, `/data`) | Included in Hobby | FastAPI + Alembic + in-process rate limiter + usage metrics |
+| Service 2: `api` | Railway (`.railway/railway.ts` or GHCR image, `/data`) | Included in Hobby | FastAPI + Alembic + in-process rate limiter + usage metrics |
 | Service 3: `worker` | Railway (same backend image, `python -m trailforge.worker.main`) | ~$0–$5 overage | Background agency closure sync & live rainfall grading ticks |
 
 > **Why R2 Offload Matters:** Serving large vector/terrain `PMTiles` and regional offline packs from Cloudflare R2 (`$0` egress) keeps Railway outbound bandwidth near zero — even during a traffic spike.
@@ -62,9 +62,9 @@ Create a new Railway project (e.g., `trailforge-prod`) and add the three service
 
 ### Service 2: `api` (FastAPI + Alembic + GIS API)
 
-Choose either zero-build prebuilt GHCR images (recommended), Railway Infrastructure as Code ([`deploy/railway/railway.ts.example`](./railway.ts.example)), or GitHub repo builds (legacy [`railway.toml`](../../railway.toml) — note Railway deprecates `railway.toml` on `2026-12-01` in favor of `.railway/railway.ts`):
+Choose either zero-build prebuilt GHCR images (recommended) or the repository Infrastructure as Code file [`.railway/railway.ts`](../../.railway/railway.ts). [`deploy/railway/railway.ts.example`](./railway.ts.example) is a separate three-service GHCR template (PostGIS + api + worker). Railway does not read `.railway/` during deploys. Published docs checked on 1 Dec 2026 say Config as Code (`railway.toml`) stays readable for services that use it until `2027-01-01`. This `api` service runs from a GHCR image and did not read `railway.toml`; that file stays deleted.
 
-> **Always run `alembic upgrade head` in Pre-Deploy Command (not Start Command):** Railway starts the 120 s `/api/health` timeout as soon as `startCommand` launches, and detaches `/data` from the old replica first. Putting `alembic upgrade head` in **Pre-Deploy Command** (with a `600 s` timeout) lets heavy migrations across large Pan-Australia tables finish **before** the healthcheck clock starts — and keeps the previous healthy replica serving traffic with zero downtime if a migration ever fails.
+> **Always run `alembic upgrade head` in Pre-Deploy Command (not Start Command):** Railway starts the 300 s `/api/health` timeout as soon as `startCommand` launches, and detaches `/data` from the old replica first. Putting `alembic upgrade head` in **Pre-Deploy Command** (with a `600 s` timeout) lets heavy migrations across large Pan-Australia tables finish **before** the healthcheck clock starts — and keeps the previous healthy replica serving traffic with zero downtime if a migration ever fails.
 
 - **Option A — Prebuilt GHCR Image (Recommended, Zero Build Minutes):**
   1. Click **+ New -> Docker Image** and set:
@@ -81,14 +81,15 @@ Choose either zero-build prebuilt GHCR images (recommended), Railway Infrastruct
      ```bash
      sh -c 'mkdir -p /data/tiles /data/packs /data/uploads /data/cache && ([ "$(stat -c %u /data)" = "10001" ] && chown 10001:10001 /data/tiles /data/packs /data/uploads /data/cache || chown -R 10001:10001 /data) && exec setpriv --reuid=10001 --regid=10001 --clear-groups uvicorn trailforge.api.main:app --host 0.0.0.0 --port "${PORT:-8000}"'
      ```
-  4. Set **Healthcheck Path** to `/api/health` and **Healthcheck Timeout** to `120`.
-- **Option B — Infrastructure as Code (`.railway/railway.ts`) or GitHub Repo (`railway.toml`):**
-  1. Copy [`deploy/railway/railway.ts.example`](./railway.ts.example) to `.railway/railway.ts`, install the `railway` SDK, and preview with `railway config plan` before `railway config apply`.
-  2. Legacy repo-linked services using [`railway.toml`](../../railway.toml) configure:
-     - `dockerfilePath = "Dockerfile"`
-     - `preDeployCommand = ["alembic upgrade head"]`
-     - `startCommand = "sh -c 'exec uvicorn trailforge.api.main:app --host 0.0.0.0 --port ${PORT:-8000}'"`
-     - `healthcheckPath = "/api/health"` (`healthcheckTimeout = 120`, `restartPolicyType = "ON_FAILURE"`, `restartPolicyMaxRetries = 5`)
+  4. Set **Healthcheck Path** to `/api/health` and **Healthcheck Timeout** to `300`.
+- **Option B — Infrastructure as Code ([`.railway/railway.ts`](../../.railway/railway.ts)):**
+  1. The repository already contains [`.railway/railway.ts`](../../.railway/railway.ts) for the `api` service (`export const partial = "api"`, so PostGIS and `worker` stay dashboard-managed). Install the `railway` SDK, run `railway config plan`, and apply only with Jarel's yes. Copy [`deploy/railway/railway.ts.example`](./railway.ts.example) only when you want the optional three-service GHCR template instead.
+  2. The checked-in api file does not set a builder, image, start command, or pre-deploy command, so an apply leaves the live GHCR service and its dashboard commands alone. It does set:
+     - `healthcheckPath = "/api/health"`
+     - `healthcheckTimeout = 300`
+     - `preDeployTimeoutSeconds = 600`
+     - `restartPolicyType = "ON_FAILURE"`, `restartPolicyMaxRetries = 5`
+  3. The live `api` service runs `ghcr.io/jremick/trailforge-backend:latest`. Its dashboard start and pre-deploy commands are not in this file.
 
 For both options:
 1. Attach a **Persistent Volume** mounted at `/data` (stores `/data/uploads`, `/data/tiles`, `/data/packs`, `/data/cache`).

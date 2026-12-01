@@ -11,6 +11,8 @@ from hashlib import sha256
 import sqlalchemy as sa
 from alembic import op
 
+from trailforge.db.migration_ddl import add_column_exact, create_index_exact
+
 revision = "0011_closure_datasets"
 down_revision = "0010_community_telemetry"
 branch_labels = None
@@ -22,7 +24,7 @@ _NT_ROADS = "https://roadreport.nt.gov.au/api/Obstruction/GetAll"
 
 def upgrade() -> None:
     for table in ("closures_alerts", "feed_sync_status"):
-        op.add_column(table, sa.Column("dataset_key", sa.Text(), nullable=False, server_default="live"))
+        add_column_exact(table, sa.Column("dataset_key", sa.Text(), nullable=False, server_default="live"), if_not_exists=True)
 
     # Only backfill unambiguous records from the known default payload shapes. Existing
     # alerts from alternate or uncertain sources keep their IDs and links in legacy scope.
@@ -48,15 +50,16 @@ def upgrade() -> None:
         "WHERE feed_name IN ('qld_des_alerts', 'nt_securent')"
     )
 
-    op.drop_constraint("uq_closures_alerts_feed_ext", "closures_alerts", type_="unique")
+    op.drop_constraint("uq_closures_alerts_feed_ext", "closures_alerts", type_="unique", if_exists=True)
     op.create_unique_constraint(
         "uq_closures_alerts_feed_ext", "closures_alerts", ["source_feed", "dataset_key", "external_id"]
     )
-    op.drop_constraint("pk_feed_sync_status", "feed_sync_status", type_="primary")
+    op.drop_constraint("pk_feed_sync_status", "feed_sync_status", type_="primary", if_exists=True)
     op.create_primary_key("pk_feed_sync_status", "feed_sync_status", ["feed_name", "dataset_key"])
 
-    op.add_column(
-        "closures_alerts", sa.Column("is_regional", sa.Boolean(), nullable=False, server_default=sa.false())
+    add_column_exact(
+        "closures_alerts", sa.Column("is_regional", sa.Boolean(), nullable=False, server_default=sa.false()),
+        if_not_exists=True,
     )
     op.execute(
         "UPDATE closures_alerts SET is_regional = true "
@@ -67,12 +70,13 @@ def upgrade() -> None:
         "AND ST_YMin(geom) >= -60 AND ST_YMax(geom) <= 0 "
         "THEN ST_Area(ST_Transform(geom, 3577)) > 5000000000.0 ELSE false END"
     )
-    op.create_index(
+    create_index_exact(
         "ix_closures_alerts_regional_geom",
         "closures_alerts",
         ["geom"],
         postgresql_using="gist",
         postgresql_where=sa.text("is_regional IS TRUE"),
+        if_not_exists=True,
     )
 
 
@@ -89,11 +93,11 @@ def downgrade() -> None:
             END IF;
         END $$
     """)
-    op.drop_index("ix_closures_alerts_regional_geom", table_name="closures_alerts")
-    op.drop_column("closures_alerts", "is_regional")
-    op.drop_constraint("pk_feed_sync_status", "feed_sync_status", type_="primary")
+    op.drop_index("ix_closures_alerts_regional_geom", table_name="closures_alerts", if_exists=True)
+    op.drop_column("closures_alerts", "is_regional", if_exists=True)
+    op.drop_constraint("pk_feed_sync_status", "feed_sync_status", type_="primary", if_exists=True)
     op.create_primary_key("pk_feed_sync_status", "feed_sync_status", ["feed_name"])
-    op.drop_constraint("uq_closures_alerts_feed_ext", "closures_alerts", type_="unique")
+    op.drop_constraint("uq_closures_alerts_feed_ext", "closures_alerts", type_="unique", if_exists=True)
     op.create_unique_constraint("uq_closures_alerts_feed_ext", "closures_alerts", ["source_feed", "external_id"])
     for table in ("closures_alerts", "feed_sync_status"):
-        op.drop_column(table, "dataset_key")
+        op.drop_column(table, "dataset_key", if_exists=True)

@@ -12,6 +12,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
+from trailforge.db.migration_ddl import add_column_exact
+
 # revision identifiers, used by Alembic.
 revision: str = "0005_user_token_version"
 down_revision: str | Sequence[str] | None = "0004_public_access_control"
@@ -20,7 +22,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.add_column(
+    add_column_exact(
         "users",
         sa.Column(
             "token_version",
@@ -28,8 +30,9 @@ def upgrade() -> None:
             server_default=sa.text("1"),
             nullable=False,
         ),
+        if_not_exists=True,
     )
 
 
 def downgrade() -> None:
-    op.drop_column("users", "token_version")
+    op.drop_column("users", "token_version", if_exists=True)
