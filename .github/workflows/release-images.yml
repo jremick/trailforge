@@ -189,99 +189,180 @@ jobs:
     permissions: {}
     runs-on: ubuntu-latest
     steps:
-      - name: Install pinned Railway CLI (checksum-verified, no secrets in env)
-        env:
-          RAILWAY_CLI_VERSION: v5.76.0
-          RAILWAY_CLI_SHA256: d479d0fd9a6a03a9c32780608245f3a3eba8c727ec02b0e5130a871128a75afd
-        run: |
-          set -euo pipefail
-          archive="${RUNNER_TEMP}/railway.tar.gz"
-          url="https://github.com/railwayapp/cli/releases/download/${RAILWAY_CLI_VERSION}/railway-${RAILWAY_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          curl -fsSL "${url}" -o "${archive}"
-          printf '%s  %s\n' "${RAILWAY_CLI_SHA256}" "${archive}" | sha256sum -c -
-          mkdir -p "${HOME}/.local/bin"
-          tar -xzf "${archive}" -C "${HOME}/.local/bin" railway
-          chmod 0755 "${HOME}/.local/bin/railway"
-          rm -f "${archive}"
-
       - name: Redeploy Railway backend services from latest GHCR image
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
           RAILWAY_SERVICES: ${{ vars.RAILWAY_SERVICES || 'api worker' }}
         run: |
-          set -euo pipefail
-          set -f
-          if [ -z "${RAILWAY_TOKEN}" ]; then
-            echo "RAILWAY_TOKEN secret is not configured; skipping automatic Railway redeploy."
-            exit 0
-          fi
+          python3 -u - <<'PY'
+          import http.client
+          import json
+          import os
+          import re
+          import sys
+          import time
 
-          export PATH="${HOME}/.local/bin:/usr/local/bin:${PATH}"
+          # https://docs.railway.com/integrations/api/manage-services#deploy-a-service
+          # The CLI's --from-source operation returns a Boolean. Deploy the configured
+          # GHCR image source via this operation, which returns the new deployment ID.
+          DEPLOY = """
+          mutation ReleaseDeploy($environmentId: String!, $serviceId: String!) {
+              serviceInstanceDeployV2(environmentId: $environmentId, serviceId: $serviceId)
+          }
+          """
+          SCOPE = "query ReleaseScope { projectToken { projectId environmentId } }"
+          SERVICES = """
+          query ReleaseServices($projectId: String!, $environmentId: String!, $after: String) {
+              environment(id: $environmentId, projectId: $projectId) {
+                  id
+                  serviceInstances(first: 100, after: $after) {
+                      edges { node { serviceId serviceName environmentId source { image repo } } }
+                      pageInfo { hasNextPage endCursor }
+                  }
+              }
+          }
+          """
+          DEPLOYMENT = """
+          query ReleaseDeployment($deploymentId: String!) {
+              deployment(id: $deploymentId) { id projectId environmentId serviceId status }
+          }
+          """
 
-          # Parse comma/whitespace-separated service names safely without glob expansion.
-          # Redeploy sequentially (e.g. api before worker) and wait for each service's
-          # deployment to reach SUCCESS so api pre-deploy migrations finish without
-          # worker DB write contention and failures surface clearly in CI.
-          IFS=', ' read -r -a services <<< "${RAILWAY_SERVICES}"
-          for svc in "${services[@]}"; do
-            [ -n "${svc}" ] || continue
+          class DeploymentError(Exception):
+              pass
 
-            prev_id="$(railway deployment list --service "${svc}" --limit 1 --json 2>/dev/null \
-              | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["id"] if d else "")' || true)"
+          def graphql(token, query, **variables):
+              # Use the existing environment-scoped project token. Keep it in the
+              # request header, and only connect to Railway's fixed HTTPS endpoint.
+              connection = http.client.HTTPSConnection("backboard.railway.com", timeout=10)
+              try:
+                  connection.request(
+                      "POST", "/graphql/v2",
+                      body=json.dumps({"query": query, "variables": variables}),
+                      headers={"Content-Type": "application/json", "Project-Access-Token": token},
+                  )
+                  response = connection.getresponse()
+                  if response.status != 200:
+                      raise DeploymentError(f"Railway API returned HTTP {response.status}")
+                  payload = json.load(response)
+              except (OSError, http.client.HTTPException, ValueError):
+                  raise DeploymentError("Railway API response was unavailable or invalid") from None
+              finally:
+                  connection.close()
 
-            echo "Triggering Railway redeploy from latest image for service: ${svc}"
-            railway redeploy --service "${svc}" --from-source --yes
+              if (
+                  not isinstance(payload, dict)
+                  or payload.get("errors")
+                  or not isinstance(payload.get("data"), dict)
+              ):
+                  raise DeploymentError("Railway API did not confirm the request")
+              return payload["data"]
 
-            echo "Waiting for ${svc} deployment to reach SUCCESS..."
-            target_id=""
-            status="UNKNOWN"
-            for attempt in $(seq 1 72); do
-              sleep 10
-              poll_json="$(railway deployment list --service "${svc}" --limit 5 --json 2>/dev/null || true)"
-              read -r latest_id latest_status <<< "$(printf '%s' "${poll_json}" | python3 -c '
-          import json, sys
-          prev_id, target_id = sys.argv[1], sys.argv[2]
-          raw = sys.stdin.read().strip()
-          if not raw:
-              print(" UNKNOWN")
-              raise SystemExit(0)
+          def required_string(value, description):
+              if not isinstance(value, str) or not value.strip():
+                  raise DeploymentError(f"Railway did not return {description}")
+              return value
+
+          def release_targets(token, scope, requested, image):
+              services = []
+              after = None
+              seen_cursors = set()
+              while True:
+                  environment = graphql(token, SERVICES, **scope, after=after)["environment"]
+                  if environment["id"] != scope["environmentId"]:
+                      raise DeploymentError("Railway returned an unexpected environment")
+                  connection = environment["serviceInstances"]
+                  services.extend(edge["node"] for edge in connection["edges"])
+                  page = connection["pageInfo"]
+                  if not page["hasNextPage"]:
+                      break
+                  after = required_string(page["endCursor"], "a service page cursor")
+                  if after in seen_cursors:
+                      raise DeploymentError("Railway repeated a service page cursor")
+                  seen_cursors.add(after)
+
+              targets = []
+              for name_or_id in requested:
+                  matches = [service for service in services if service["serviceId"] == name_or_id]
+                  if not matches:
+                      matches = [
+                          service for service in services
+                          if service["serviceName"].casefold() == name_or_id.casefold()
+                      ]
+                  if len(matches) != 1:
+                      raise DeploymentError(
+                          f"Select one service in the token's environment for {name_or_id!r}"
+                      )
+                  service = matches[0]
+                  if service["environmentId"] != scope["environmentId"]:
+                      raise DeploymentError(f"Service {name_or_id!r} belongs to another environment")
+                  source = service["source"] or {}
+                  if source.get("repo") or source.get("image") not in (image, image.removesuffix(":latest")):
+                      raise DeploymentError(f"Service {name_or_id!r} must use Docker image {image!r}")
+                  service_id = required_string(service["serviceId"], "a service ID")
+                  targets.append((service["serviceName"], service_id))
+              return targets
+
+          def wait_for_deployment(token, scope, service_name, service_id, deployment_id):
+              target = {**scope, "serviceId": service_id, "id": deployment_id}
+              for attempt in range(1, 73):
+                  time.sleep(10)
+                  try:
+                      deployment = graphql(token, DEPLOYMENT, deploymentId=deployment_id).get("deployment")
+                  except DeploymentError:
+                      deployment = None
+
+                  status = "UNKNOWN"
+                  if isinstance(deployment, dict):
+                      if any(deployment.get(field) != expected for field, expected in target.items()):
+                          raise DeploymentError(
+                              f"Railway returned an unexpected result for deployment {deployment_id!r}"
+                          )
+                      state = deployment.get("status")
+                      if isinstance(state, str):
+                          status = state
+                  print(f"[{service_name!r} poll {attempt}/72] id={deployment_id!r} status={status!r}")
+                  if status == "SUCCESS":
+                      return
+                  if status in ("FAILED", "CRASHED", "REMOVED", "SKIPPED"):
+                      raise DeploymentError(f"Railway deployment {deployment_id!r} ended with {status}")
+              raise DeploymentError(
+                  f"Timed out waiting for Railway deployment {deployment_id!r} (last status={status!r})"
+              )
+
+          def deploy_services(token):
+              requested = [item for item in re.split(r"[,\s]+", os.environ["RAILWAY_SERVICES"]) if item]
+              if not requested:
+                  raise DeploymentError("RAILWAY_SERVICES must contain at least one service")
+              owner = os.environ["GITHUB_REPOSITORY_OWNER"].lower()
+              image = f"ghcr.io/{owner}/trailforge-backend:latest"
+              project_token = graphql(token, SCOPE)["projectToken"]
+              scope = {
+                  field: required_string(project_token.get(field), field)
+                  for field in ("projectId", "environmentId")
+              }
+
+              # Validate every service before creating any deployment, then wait for
+              # the API migration and health check before moving on to the worker.
+              for service_name, service_id in release_targets(token, scope, requested, image):
+                  print(f"Triggering Railway deployment for service {service_name!r}")
+                  result = graphql(token, DEPLOY, environmentId=scope["environmentId"], serviceId=service_id)
+                  deployment_id = required_string(
+                      result.get("serviceInstanceDeployV2"), "a new deployment ID"
+                  )
+                  wait_for_deployment(token, scope, service_name, service_id, deployment_id)
+
+          token = os.environ.get("RAILWAY_TOKEN")
+          if not token:
+              print("RAILWAY_TOKEN secret is not configured. Skipping automatic Railway deployment.")
+              sys.exit(0)
           try:
-              rows = json.loads(raw)
-          except Exception:
-              print(" UNKNOWN")
-              raise SystemExit(0)
-          picked = None
-          if target_id:
-              picked = next((r for r in rows if r.get("id") == target_id), None)
-          if picked is None:
-              picked = next((r for r in rows if r.get("id") != prev_id), rows[0] if rows else None)
-          if picked:
-              print(picked.get("id", ""), picked.get("status", "UNKNOWN"))
-          else:
-              print(" UNKNOWN")
-          ' "${prev_id}" "${target_id}")"
-              if [ -n "${latest_id}" ] && [ "${latest_id}" != "${prev_id}" ]; then
-                target_id="${latest_id}"
-                status="${latest_status}"
-              fi
-              echo "  [${svc} poll ${attempt}/72] id=${target_id:-pending} status=${status}"
-              case "${status}" in
-                SUCCESS)
-                  echo "Railway service ${svc} deployment ${target_id} succeeded."
-                  break
-                  ;;
-                FAILED|CRASHED|REMOVED|SKIPPED)
-                  echo "::error::Railway service ${svc} deployment ${target_id} ended with status ${status}" >&2
-                  exit 1
-                  ;;
-              esac
-            done
-
-            if [ "${status}" != "SUCCESS" ]; then
-              echo "::error::Timed out waiting for Railway service ${svc} deployment (${target_id:-none}, last status=${status})" >&2
-              exit 1
-            fi
-          done
+              deploy_services(token)
+          except DeploymentError as error:
+              sys.exit(f"::error::{error}")
+          except (AttributeError, KeyError, TypeError):
+              sys.exit("::error::Railway API returned an unexpected data shape")
+          PY
 
   deploy-cloudflare-worker:
     name: Deploy Frontend PWA to Cloudflare Worker (Optional)
@@ -317,7 +398,9 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: |
+            web/package-lock.json
+            deploy/cloudflare/wrangler/package-lock.json
 
       - name: Build production web PWA bundle (no secrets in env)
         if: steps.cf-gate.outputs.enabled == 'true'
@@ -327,6 +410,11 @@ jobs:
           npm ci
           npm run build
 
+      - name: Install locked Wrangler CLI
+        if: steps.cf-gate.outputs.enabled == 'true'
+        working-directory: deploy/cloudflare/wrangler
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
       - name: Deploy web PWA + proxy Worker to Cloudflare (preserving dashboard vars & secrets)
         if: steps.cf-gate.outputs.enabled == 'true'
         env:
@@ -335,7 +423,6 @@ jobs:
           CLOUDFLARE_WORKER_NAME: ${{ vars.CLOUDFLARE_WORKER_NAME || 'trailforge' }}
           CLOUDFLARE_WORKER_DOMAINS: ${{ vars.CLOUDFLARE_WORKER_DOMAINS || '' }}
           RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
-          WRANGLER_VERSION: "4.85.0"
         run: |
           set -euo pipefail
           set -f
@@ -373,7 +460,7 @@ jobs:
           out_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
           PY
 
-          npx --yes "wrangler@${WRANGLER_VERSION}" deploy \
+          deploy/cloudflare/wrangler/node_modules/.bin/wrangler deploy \
             -c "${cfg_path}" \
             --keep-vars \
             --message "TrailForge ${RELEASE_TAG}: automated release deploy"
