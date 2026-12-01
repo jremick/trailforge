@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-from trailforge.db.migration_ddl import create_table_exact
+from trailforge.db.migration_ddl import add_column_exact, create_index_exact, create_table_exact
 
 # revision identifiers, used by Alembic.
 revision: str = "0004_public_access_control"
@@ -40,8 +40,8 @@ def upgrade() -> None:
         "users",
         "role IN ('admin','member')",
     )
-    op.add_column("users", sa.Column("disabled_at", sa.DateTime(timezone=True), nullable=True), if_not_exists=True)
-    op.add_column("users", sa.Column("invited_by_code", sa.String(length=64), nullable=True), if_not_exists=True)
+    add_column_exact("users", sa.Column("disabled_at", sa.DateTime(timezone=True), nullable=True), if_not_exists=True)
+    add_column_exact("users", sa.Column("invited_by_code", sa.String(length=64), nullable=True), if_not_exists=True)
 
     # 2. Tier C `invite_codes` table for invite-only public registration
     create_table_exact(
@@ -83,7 +83,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_invite_codes"),
         sa.UniqueConstraint("code", name="uq_invite_codes_code")
     )
-    op.create_index("ix_invite_codes_code", "invite_codes", ["code"], unique=False, if_not_exists=True)
+    create_index_exact("ix_invite_codes_code", "invite_codes", ["code"], unique=False, if_not_exists=True)
 
     # 3. Tier C `usage_metrics_hourly` table for zero-Redis hourly API usage telemetry
     create_table_exact(
@@ -101,7 +101,7 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("bucket_hour", "route_group", name="pk_usage_metrics_hourly")
     )
-    op.create_index(
+    create_index_exact(
         "ix_usage_metrics_hourly_bucket_hour",
         "usage_metrics_hourly",
         ["bucket_hour"],

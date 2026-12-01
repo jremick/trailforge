@@ -12,6 +12,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
+from trailforge.db.migration_ddl import add_column_exact, create_index_exact
+
 # revision identifiers, used by Alembic.
 revision: str = "0009_search_trigram_track_grade"
 down_revision: str | Sequence[str] | None = "0008_perf_and_security_indexes"
@@ -100,8 +102,8 @@ def upgrade() -> None:
     op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
 
     # 2. Add cached effective_grade and trigram-indexed search_text columns to Tier B tracks
-    op.add_column("tracks", sa.Column("effective_grade", sa.Text(), nullable=True), if_not_exists=True)
-    op.add_column("tracks", sa.Column("search_text", sa.Text(), nullable=True), if_not_exists=True)
+    add_column_exact("tracks", sa.Column("effective_grade", sa.Text(), nullable=True), if_not_exists=True)
+    add_column_exact("tracks", sa.Column("search_text", sa.Text(), nullable=True), if_not_exists=True)
     # PostgreSQL has no ADD CONSTRAINT IF NOT EXISTS. Drop-then-create keeps a
     # re-run after a partial apply on the same definition.
     op.execute("ALTER TABLE tracks DROP CONSTRAINT IF EXISTS ck_tracks_effective_grade_valid")
@@ -118,7 +120,7 @@ def upgrade() -> None:
     op.execute(_BACKFILL_EFFECTIVE_GRADE_SQL)
 
     # 4. Create GIN gin_trgm_ops index on tracks.search_text (name/POI/park trgm indexes exist from 0008)
-    op.create_index(
+    create_index_exact(
         "ix_tracks_search_text_trgm",
         "tracks",
         ["search_text"],

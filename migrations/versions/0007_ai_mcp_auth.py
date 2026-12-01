@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-from trailforge.db.migration_ddl import create_table_exact
+from trailforge.db.migration_ddl import create_index_exact, create_table_exact
 
 # revision identifiers, used by Alembic.
 revision: str = "0007_ai_mcp_auth"
@@ -63,7 +63,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_personal_access_tokens"),
         sa.UniqueConstraint("token_hash", name="uq_personal_access_tokens_token_hash")
     )
-    op.create_index(
+    create_index_exact(
         "ix_personal_access_tokens_user_id",
         "personal_access_tokens",
         ["user_id"],
@@ -94,8 +94,8 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("client_id", name="pk_oauth_clients")
     )
-    op.create_index("ix_oauth_clients_created_at", "oauth_clients", ["created_at"], unique=False, if_not_exists=True)
-    op.create_index(
+    create_index_exact("ix_oauth_clients_created_at", "oauth_clients", ["created_at"], unique=False, if_not_exists=True)
+    create_index_exact(
         "ix_oauth_clients_ip_created",
         "oauth_clients",
         ["registered_by_ip_hash", "created_at"],
@@ -137,14 +137,14 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("code_hash", name="pk_oauth_authorization_codes")
     )
-    op.create_index(
+    create_index_exact(
         "ix_oauth_authorization_codes_client_id",
         "oauth_authorization_codes",
         ["client_id"],
         unique=False,
         if_not_exists=True,
     )
-    op.create_index(
+    create_index_exact(
         "ix_oauth_authorization_codes_expires_at",
         "oauth_authorization_codes",
         ["expires_at"],
@@ -194,21 +194,21 @@ def upgrade() -> None:
         sa.UniqueConstraint("access_token_hash", name="uq_oauth_tokens_access_token_hash"),
         sa.UniqueConstraint("refresh_token_hash", name="uq_oauth_tokens_refresh_token_hash")
     )
-    op.create_index(
+    create_index_exact(
         "ix_oauth_tokens_token_family_id",
         "oauth_tokens",
         ["token_family_id"],
         unique=False,
         if_not_exists=True,
     )
-    op.create_index(
+    create_index_exact(
         "ix_oauth_tokens_user_id",
         "oauth_tokens",
         ["user_id"],
         unique=False,
         if_not_exists=True,
     )
-    op.create_index(
+    create_index_exact(
         "ix_oauth_tokens_client_user",
         "oauth_tokens",
         ["client_id", "user_id"],

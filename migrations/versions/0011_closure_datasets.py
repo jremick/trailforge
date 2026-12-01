@@ -11,6 +11,8 @@ from hashlib import sha256
 import sqlalchemy as sa
 from alembic import op
 
+from trailforge.db.migration_ddl import add_column_exact, create_index_exact
+
 revision = "0011_closure_datasets"
 down_revision = "0010_community_telemetry"
 branch_labels = None
@@ -22,7 +24,7 @@ _NT_ROADS = "https://roadreport.nt.gov.au/api/Obstruction/GetAll"
 
 def upgrade() -> None:
     for table in ("closures_alerts", "feed_sync_status"):
-        op.add_column(table, sa.Column("dataset_key", sa.Text(), nullable=False, server_default="live"), if_not_exists=True)
+        add_column_exact(table, sa.Column("dataset_key", sa.Text(), nullable=False, server_default="live"), if_not_exists=True)
 
     # Only backfill unambiguous records from the known default payload shapes. Existing
     # alerts from alternate or uncertain sources keep their IDs and links in legacy scope.
@@ -55,7 +57,7 @@ def upgrade() -> None:
     op.drop_constraint("pk_feed_sync_status", "feed_sync_status", type_="primary", if_exists=True)
     op.create_primary_key("pk_feed_sync_status", "feed_sync_status", ["feed_name", "dataset_key"])
 
-    op.add_column(
+    add_column_exact(
         "closures_alerts", sa.Column("is_regional", sa.Boolean(), nullable=False, server_default=sa.false()),
         if_not_exists=True,
     )
@@ -68,7 +70,7 @@ def upgrade() -> None:
         "AND ST_YMin(geom) >= -60 AND ST_YMax(geom) <= 0 "
         "THEN ST_Area(ST_Transform(geom, 3577)) > 5000000000.0 ELSE false END"
     )
-    op.create_index(
+    create_index_exact(
         "ix_closures_alerts_regional_geom",
         "closures_alerts",
         ["geom"],

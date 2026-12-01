@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-from trailforge.db.migration_ddl import create_table_exact
+from trailforge.db.migration_ddl import add_column_exact, create_table_exact
 
 # revision identifiers, used by Alembic.
 revision: str = "0006_ui_preferences_and_settings"
@@ -24,7 +24,7 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     # Tier C only — zero OSM geometries or raw OSM tag blobs.
-    op.add_column(
+    add_column_exact(
         "users",
         sa.Column(
             "ui_preferences",

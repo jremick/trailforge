@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-from trailforge.db.migration_ddl import create_table_exact
+from trailforge.db.migration_ddl import create_index_exact, create_table_exact
 
 # revision identifiers, used by Alembic.
 revision: str = "0003_pan_au_source_tracks"
@@ -119,7 +119,7 @@ def upgrade() -> None:
             name="uq_source_tracks_au_state_feat",
         )
     )
-    op.create_index(
+    create_index_exact(
         "ix_source_tracks_au_state_geom",
         "source_tracks_au_state",
         ["geom"],
@@ -127,14 +127,14 @@ def upgrade() -> None:
         postgresql_using="gist",
         if_not_exists=True,
     )
-    op.create_index(
+    create_index_exact(
         "ix_source_tracks_au_state_state_code",
         "source_tracks_au_state",
         ["state_code"],
         unique=False,
         if_not_exists=True,
     )
-    op.create_index(
+    create_index_exact(
         "ix_source_tracks_au_state_trail_class",
         "source_tracks_au_state",
         ["trail_class"],

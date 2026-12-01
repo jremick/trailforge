@@ -13,7 +13,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import context, op
 
-from trailforge.db.migration_ddl import create_table_exact
+from trailforge.db.migration_ddl import add_column_exact, create_index_exact, create_table_exact
 
 revision: str = "0010_community_telemetry"
 down_revision: str | Sequence[str] | None = "0009_search_trigram_track_grade"
@@ -72,16 +72,16 @@ def upgrade() -> None:
     if _is_offline():
         raise RuntimeError("This migration requires an online database to backfill withdrawal keys")
 
-    op.add_column("trips", sa.Column("contribution_key_id", sa.String(length=32)), if_not_exists=True)
-    op.add_column("trips", sa.Column(
+    add_column_exact("trips", sa.Column("contribution_key_id", sa.String(length=32)), if_not_exists=True)
+    add_column_exact("trips", sa.Column(
         "community_consent_confirmed", sa.Boolean(), nullable=False, server_default=sa.false()
     ),
         if_not_exists=True,
     )
     _backfill_contribution_key_ids()
-    op.create_index("ix_trips_contribution_key_id", "trips", ["contribution_key_id"], if_not_exists=True)
+    create_index_exact("ix_trips_contribution_key_id", "trips", ["contribution_key_id"], if_not_exists=True)
     for name, axis in (("public_cell_lon", "X"), ("public_cell_lat", "Y")):
-        op.add_column("unmapped_track_candidates", sa.Column(
+        add_column_exact("unmapped_track_candidates", sa.Column(
             name, sa.Double(),
             sa.Computed(
                 f"ST_{axis}(ST_SnapToGrid(ST_LineInterpolatePoint(geom, 0.5), 0.02))",
@@ -91,7 +91,7 @@ def upgrade() -> None:
         ),
         if_not_exists=True,
     )
-    op.create_index(
+    create_index_exact(
         "ix_unmapped_track_candidates_public_recent", "unmapped_track_candidates",
         [sa.text("created_at DESC"), sa.text("id DESC")],
         postgresql_where=sa.text("status <> 'rejected'"),
@@ -151,7 +151,7 @@ def upgrade() -> None:
           AND tracks.effective_grade IS DISTINCT FROM track_grades.effective_grade
     """)
 
-    op.add_column(
+    add_column_exact(
         "condition_reports",
         sa.Column("eligible_resolve_count", sa.Integer(), nullable=False, server_default="0"),
         if_not_exists=True,
@@ -182,8 +182,8 @@ def upgrade() -> None:
         WHERE reports.id = eligible.report_id AND reports.status != 'hidden'
     """)
 
-    op.add_column("offline_packs", sa.Column("community_telemetry_policy", sa.Text()), if_not_exists=True)
-    op.add_column("offline_packs", sa.Column("community_telemetry_revision", sa.Uuid()), if_not_exists=True)
+    add_column_exact("offline_packs", sa.Column("community_telemetry_policy", sa.Text()), if_not_exists=True)
+    add_column_exact("offline_packs", sa.Column("community_telemetry_revision", sa.Uuid()), if_not_exists=True)
     create_table_exact(
         "offline_pack_telemetry_revisions",
         sa.Column("region_id", sa.Text(), primary_key=True),

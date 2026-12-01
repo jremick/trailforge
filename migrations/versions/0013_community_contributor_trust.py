@@ -11,6 +11,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
+from trailforge.db.migration_ddl import add_column_exact
+
 revision: str = "0013_community_contributor_trust"
 down_revision: str | Sequence[str] | None = "0012_oauth_code_session_version"
 branch_labels: str | Sequence[str] | None = None
@@ -23,7 +25,7 @@ def _has_column(table_name: str, column_name: str) -> bool:
 
 
 def upgrade() -> None:
-    op.add_column(
+    add_column_exact(
         "users",
         sa.Column("community_trusted_at", sa.DateTime(timezone=True)),
         if_not_exists=True,
@@ -129,7 +131,7 @@ def downgrade() -> None:
     prior vote-derived report resolutions, or dropped ``community_trusted_at``
     attestations. Restore from backup or re-run live grading after rolling back.
     """
-    op.add_column(
+    add_column_exact(
         "condition_reports",
         sa.Column("eligible_resolve_count", sa.Integer(), nullable=False, server_default="0"),
         if_not_exists=True,
