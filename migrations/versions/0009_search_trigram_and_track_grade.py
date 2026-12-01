@@ -100,8 +100,8 @@ def upgrade() -> None:
     op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
 
     # 2. Add cached effective_grade and trigram-indexed search_text columns to Tier B tracks
-    op.add_column("tracks", sa.Column("effective_grade", sa.Text(), nullable=True))
-    op.add_column("tracks", sa.Column("search_text", sa.Text(), nullable=True))
+    op.add_column("tracks", sa.Column("effective_grade", sa.Text(), nullable=True), if_not_exists=True)
+    op.add_column("tracks", sa.Column("search_text", sa.Text(), nullable=True), if_not_exists=True)
     # PostgreSQL has no ADD CONSTRAINT IF NOT EXISTS. Drop-then-create keeps a
     # re-run after a partial apply on the same definition.
     op.execute("ALTER TABLE tracks DROP CONSTRAINT IF EXISTS ck_tracks_effective_grade_valid")
@@ -134,5 +134,5 @@ def downgrade() -> None:
     op.execute("DROP TRIGGER IF EXISTS trg_tracks_sync_search_text ON tracks")
     op.execute("DROP FUNCTION IF EXISTS trailforge_sync_track_search_text()")
     op.execute("ALTER TABLE tracks DROP CONSTRAINT IF EXISTS ck_tracks_effective_grade_valid")
-    op.drop_column("tracks", "search_text")
-    op.drop_column("tracks", "effective_grade")
+    op.drop_column("tracks", "search_text", if_exists=True)
+    op.drop_column("tracks", "effective_grade", if_exists=True)

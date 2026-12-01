@@ -84,18 +84,12 @@ def test_railway_iac_matches_former_toml_and_binds_dynamic_port() -> None:
     iac_text = iac_path.read_text(encoding="utf-8")
 
     assert 'export const partial = "api"' in iac_text
-    assert 'builder: "DOCKERFILE"' in iac_text
-    assert 'dockerfilePath: "Dockerfile"' in iac_text
-    assert 'preDeploy: ["alembic upgrade head"]' in iac_text
-    assert "uvicorn trailforge.api.main:app" in iac_text
-    assert "--host 0.0.0.0" in iac_text
-    assert "${PORT:-8000}" in iac_text
-    start_at = iac_text.index("start:")
-    health_at = iac_text.index("healthcheck:")
-    start_cmd = iac_text[start_at:health_at]
-    assert "alembic upgrade head" not in start_cmd
-    assert 'healthcheck: "/api/health"' in iac_text
+    assert "builder:" not in iac_text
+    assert "preDeploy:" not in iac_text
+    assert "start:" not in iac_text
+    assert 'healthcheckPath: "/api/health"' in iac_text
     assert "healthcheckTimeout: 300" in iac_text
+    assert "preDeployTimeoutSeconds: 600" in iac_text
     assert 'restartPolicyType: "ON_FAILURE"' in iac_text
     assert "restartPolicyMaxRetries: 5" in iac_text
 

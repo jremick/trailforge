@@ -28,8 +28,9 @@ def upgrade() -> None:
             server_default=sa.text("1"),
             nullable=False,
         ),
+        if_not_exists=True,
     )
 
 
 def downgrade() -> None:
-    op.drop_column("users", "token_version")
+    op.drop_column("users", "token_version", if_exists=True)

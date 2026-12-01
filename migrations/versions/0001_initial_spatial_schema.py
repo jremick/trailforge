@@ -14,6 +14,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
+from trailforge.db.migration_ddl import create_table_exact
+
 # revision identifiers, used by Alembic.
 revision: str = "0001_initial_spatial_schema"
 down_revision: str | Sequence[str] | None = None
@@ -28,7 +30,7 @@ def upgrade() -> None:
     # -------------------------------------------------------------------------
     # Tier A — Upstream Source Tables (6 Tables, Strict ODbL Isolation)
     # -------------------------------------------------------------------------
-    op.create_table(
+    create_table_exact(
         "source_tracks_osm",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("osm_way_id", sa.BigInteger(), nullable=False),
@@ -72,8 +74,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("id", name="pk_source_tracks_osm"),
-        sa.UniqueConstraint("osm_way_id", name="uq_source_tracks_osm_osm_way_id"),
-        if_not_exists=True,
+        sa.UniqueConstraint("osm_way_id", name="uq_source_tracks_osm_osm_way_id")
     )
     op.create_index(
         "ix_source_tracks_osm_geom", "source_tracks_osm", ["geom"], postgresql_using="gist",
@@ -81,7 +82,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_source_tracks_osm_highway", "source_tracks_osm", ["highway"], if_not_exists=True)
 
-    op.create_table(
+    create_table_exact(
         "source_tracks_vic",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("source_layer", sa.Text(), nullable=False),
@@ -117,8 +118,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_source_tracks_vic"),
         sa.UniqueConstraint(
             "source_layer", "source_feature_id", name="uq_source_tracks_vic_feature"
-        ),
-        if_not_exists=True,
+        )
     )
     op.create_index(
         "ix_source_tracks_vic_geom", "source_tracks_vic", ["geom"], postgresql_using="gist",
@@ -127,7 +127,7 @@ def upgrade() -> None:
     op.create_index("ix_source_tracks_vic_trail_class", "source_tracks_vic", ["trail_class"], if_not_exists=True)
     op.create_index("ix_source_tracks_vic_source_layer", "source_tracks_vic", ["source_layer"], if_not_exists=True)
 
-    op.create_table(
+    create_table_exact(
         "source_tracks_nsw",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("source_layer", sa.Text(), nullable=False),
@@ -164,8 +164,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_source_tracks_nsw"),
         sa.UniqueConstraint(
             "source_layer", "source_feature_id", name="uq_source_tracks_nsw_feature"
-        ),
-        if_not_exists=True,
+        )
     )
     op.create_index(
         "ix_source_tracks_nsw_geom", "source_tracks_nsw", ["geom"], postgresql_using="gist",
@@ -174,7 +173,7 @@ def upgrade() -> None:
     op.create_index("ix_source_tracks_nsw_trail_class", "source_tracks_nsw", ["trail_class"], if_not_exists=True)
     op.create_index("ix_source_tracks_nsw_source_layer", "source_tracks_nsw", ["source_layer"], if_not_exists=True)
 
-    op.create_table(
+    create_table_exact(
         "source_waterways",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("source_provider", sa.Text(), nullable=False),
@@ -208,8 +207,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_source_waterways"),
         sa.UniqueConstraint(
             "source_provider", "source_feature_id", name="uq_source_waterways_feat"
-        ),
-        if_not_exists=True,
+        )
     )
     op.create_index(
         "ix_source_waterways_geom", "source_waterways", ["geom"], postgresql_using="gist",
@@ -218,7 +216,7 @@ def upgrade() -> None:
     op.create_index("ix_source_waterways_perenniality", "source_waterways", ["perenniality"], if_not_exists=True)
     op.create_index("ix_source_waterways_source_provider", "source_waterways", ["source_provider"], if_not_exists=True)
 
-    op.create_table(
+    create_table_exact(
         "source_pois",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("source_provider", sa.Text(), nullable=False),
@@ -263,14 +261,13 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_source_pois"),
         sa.UniqueConstraint(
             "source_provider", "source_feature_id", name="uq_source_pois_feature"
-        ),
-        if_not_exists=True,
+        )
     )
     op.create_index("ix_source_pois_geom", "source_pois", ["geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index("ix_source_pois_poi_type", "source_pois", ["poi_type"], if_not_exists=True)
     op.create_index("ix_source_pois_state", "source_pois", ["state"], if_not_exists=True)
 
-    op.create_table(
+    create_table_exact(
         "source_capad_parks",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("source_feature_id", sa.Text(), nullable=False),
@@ -293,8 +290,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("id", name="pk_source_capad_parks"),
-        sa.UniqueConstraint("source_feature_id", name="uq_source_capad_parks_source_feature_id"),
-        if_not_exists=True,
+        sa.UniqueConstraint("source_feature_id", name="uq_source_capad_parks_source_feature_id")
     )
     op.create_index(
         "ix_source_capad_parks_geom", "source_capad_parks", ["geom"], postgresql_using="gist",
@@ -305,7 +301,7 @@ def upgrade() -> None:
     # -------------------------------------------------------------------------
     # Tier B — Canonical Conflated Network & Reference Tables (5 Tables)
     # -------------------------------------------------------------------------
-    op.create_table(
+    create_table_exact(
         "capad_parks",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("capad_external_id", sa.Text(), nullable=False),
@@ -330,8 +326,7 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint("state IN ('VIC','NSW','ACT')", name="state_valid"),
         sa.PrimaryKeyConstraint("id", name="pk_capad_parks"),
-        sa.UniqueConstraint("capad_external_id", name="uq_capad_parks_capad_external_id"),
-        if_not_exists=True,
+        sa.UniqueConstraint("capad_external_id", name="uq_capad_parks_capad_external_id")
     )
     op.create_index("ix_capad_parks_geom", "capad_parks", ["geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index(
@@ -339,7 +334,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "tracks",
         sa.Column("track_id", sa.Text(), nullable=False),
         sa.Column("name", sa.Text(), nullable=False),
@@ -398,15 +393,14 @@ def upgrade() -> None:
             name="fk_tracks_primary_park_id_capad_parks",
             ondelete="SET NULL",
         ),
-        sa.PrimaryKeyConstraint("track_id", name="pk_tracks"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("track_id", name="pk_tracks")
     )
     op.create_index("ix_tracks_bbox_geom", "tracks", ["bbox_geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index("ix_tracks_state_is_active", "tracks", ["state", "is_active"], if_not_exists=True)
     op.create_index("ix_tracks_lower_name", "tracks", [sa.text("lower(name)")], if_not_exists=True)
     op.create_index("ix_tracks_alt_names", "tracks", ["alt_names"], postgresql_using="gin", if_not_exists=True)
 
-    op.create_table(
+    create_table_exact(
         "track_segments",
         sa.Column("segment_id", sa.Text(), nullable=False),
         sa.Column("track_id", sa.Text(), nullable=True),
@@ -542,8 +536,7 @@ def upgrade() -> None:
             name="fk_track_segments_superseded_by_segment_id_track_segments",
             ondelete="SET NULL",
         ),
-        sa.PrimaryKeyConstraint("segment_id", name="pk_track_segments"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("segment_id", name="pk_track_segments")
     )
     op.create_index("ix_track_segments_geom", "track_segments", ["geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index(
@@ -566,7 +559,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "segment_reconciliation_log",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("import_run_id", postgresql.UUID(as_uuid=True), nullable=False),
@@ -599,8 +592,7 @@ def upgrade() -> None:
             name="fk_segment_reconciliation_log_new_segment_id_track_segments",
             ondelete="RESTRICT",
         ),
-        sa.PrimaryKeyConstraint("id", name="pk_segment_reconciliation_log"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("id", name="pk_segment_reconciliation_log")
     )
     op.create_index(
         "ix_segment_reconciliation_log_import_run_id",
@@ -621,7 +613,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "pois",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("poi_key", sa.Text(), nullable=False),
@@ -673,8 +665,7 @@ def upgrade() -> None:
             ondelete="SET NULL",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_pois"),
-        sa.UniqueConstraint("poi_key", name="uq_pois_poi_key"),
-        if_not_exists=True,
+        sa.UniqueConstraint("poi_key", name="uq_pois_poi_key")
     )
     op.create_index("ix_pois_geom", "pois", ["geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index("ix_pois_type_state", "pois", ["poi_type", "state"], if_not_exists=True)
@@ -684,7 +675,7 @@ def upgrade() -> None:
     # -------------------------------------------------------------------------
     # Tier C — Independent Intelligence, Community & Live Tables (15 Tables)
     # -------------------------------------------------------------------------
-    op.create_table(
+    create_table_exact(
         "track_segment_grades",
         sa.Column("segment_id", sa.Text(), nullable=False),
         sa.Column("baseline_grade", sa.Text(), nullable=False),
@@ -758,8 +749,7 @@ def upgrade() -> None:
             name="fk_track_segment_grades_segment_id_track_segments",
             ondelete="RESTRICT",
         ),
-        sa.PrimaryKeyConstraint("segment_id", name="pk_track_segment_grades"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("segment_id", name="pk_track_segment_grades")
     )
     op.create_index(
         "ix_track_segment_grades_effective_grade", "track_segment_grades", ["effective_grade"],
@@ -780,7 +770,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "closures_alerts",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("source_feed", sa.Text(), nullable=False),
@@ -845,8 +835,7 @@ def upgrade() -> None:
             ondelete="SET NULL",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_closures_alerts"),
-        sa.UniqueConstraint("source_feed", "external_id", name="uq_closures_alerts_feed_ext"),
-        if_not_exists=True,
+        sa.UniqueConstraint("source_feed", "external_id", name="uq_closures_alerts_feed_ext")
     )
     op.create_index("ix_closures_alerts_geom", "closures_alerts", ["geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index(
@@ -863,7 +852,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "segment_closure_links",
         sa.Column("segment_id", sa.Text(), nullable=False),
         sa.Column("closure_id", sa.BigInteger(), nullable=False),
@@ -892,8 +881,7 @@ def upgrade() -> None:
             name="fk_segment_closure_links_closure_id_closures_alerts",
             ondelete="CASCADE",
         ),
-        sa.PrimaryKeyConstraint("segment_id", "closure_id", name="pk_segment_closure_links"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("segment_id", "closure_id", name="pk_segment_closure_links")
     )
     op.create_index(
         "ix_segment_closure_links_closure_id", "segment_closure_links", ["closure_id"],
@@ -904,7 +892,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "feed_sync_status",
         sa.Column("feed_name", sa.Text(), nullable=False),
         sa.Column("source_url", sa.Text(), nullable=False),
@@ -922,11 +910,10 @@ def upgrade() -> None:
             "last_status IN ('never_run','ok','degraded','failed')",
             name="last_status_valid",
         ),
-        sa.PrimaryKeyConstraint("feed_name", name="pk_feed_sync_status"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("feed_name", name="pk_feed_sync_status")
     )
 
-    op.create_table(
+    create_table_exact(
         "users",
         sa.Column(
             "id",
@@ -953,12 +940,11 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint("role IN ('user','moderator','admin')", name="role_valid"),
         sa.PrimaryKeyConstraint("id", name="pk_users"),
-        sa.UniqueConstraint("email", name="uq_users_email"),
-        if_not_exists=True,
+        sa.UniqueConstraint("email", name="uq_users_email")
     )
     op.create_index("ix_users_lower_email", "users", [sa.text("lower(email)")], if_not_exists=True)
 
-    op.create_table(
+    create_table_exact(
         "vehicle_profiles",
         sa.Column(
             "id",
@@ -1015,8 +1001,7 @@ def upgrade() -> None:
             name="fk_vehicle_profiles_user_id_users",
             ondelete="CASCADE",
         ),
-        sa.PrimaryKeyConstraint("id", name="pk_vehicle_profiles"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("id", name="pk_vehicle_profiles")
     )
     op.create_index("ix_vehicle_profiles_user_id", "vehicle_profiles", ["user_id"], if_not_exists=True)
     op.create_index(
@@ -1028,7 +1013,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "user_favorites",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("user_id", postgresql.UUID(as_uuid=True), nullable=False),
@@ -1063,8 +1048,7 @@ def upgrade() -> None:
             name="fk_user_favorites_segment_id_track_segments",
             ondelete="RESTRICT",
         ),
-        sa.PrimaryKeyConstraint("id", name="pk_user_favorites"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("id", name="pk_user_favorites")
     )
     op.create_index(
         "ix_user_favorites_user_created",
@@ -1097,7 +1081,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "user_pins",
         sa.Column(
             "id",
@@ -1136,8 +1120,7 @@ def upgrade() -> None:
             ["user_id"], ["users.id"], name="fk_user_pins_user_id_users", ondelete="CASCADE"
         ),
         sa.PrimaryKeyConstraint("id", name="pk_user_pins"),
-        sa.UniqueConstraint("user_id", "client_uuid", name="uq_user_pins_user_client_uuid"),
-        if_not_exists=True,
+        sa.UniqueConstraint("user_id", "client_uuid", name="uq_user_pins_user_client_uuid")
     )
     op.create_index("ix_user_pins_geom", "user_pins", ["geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index(
@@ -1145,7 +1128,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "trips",
         sa.Column(
             "id",
@@ -1221,15 +1204,14 @@ def upgrade() -> None:
             ondelete="SET NULL",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_trips"),
-        sa.UniqueConstraint("user_id", "client_uuid", name="uq_trips_user_client_uuid"),
-        if_not_exists=True,
+        sa.UniqueConstraint("user_id", "client_uuid", name="uq_trips_user_client_uuid")
     )
     op.create_index("ix_trips_raw_geom", "trips", ["raw_geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index("ix_trips_trimmed_geom", "trips", ["trimmed_geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index("ix_trips_user_created", "trips", ["user_id", sa.text("created_at DESC")], if_not_exists=True)
     op.create_index("ix_trips_match_status", "trips", ["match_status"], if_not_exists=True)
 
-    op.create_table(
+    create_table_exact(
         "telemetry_observations",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("segment_id", sa.Text(), nullable=False),
@@ -1295,8 +1277,7 @@ def upgrade() -> None:
             name="fk_telemetry_observations_segment_id_track_segments",
             ondelete="RESTRICT",
         ),
-        sa.PrimaryKeyConstraint("id", name="pk_telemetry_observations"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("id", name="pk_telemetry_observations")
     )
     op.create_index(
         "ix_telemetry_observations_segment_observed",
@@ -1325,7 +1306,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "unmapped_track_candidates",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("contribution_hash", sa.String(length=64), nullable=False),
@@ -1358,8 +1339,7 @@ def upgrade() -> None:
             "status IN ('pending_review','corroborated','promoted','rejected')",
             name="status_valid",
         ),
-        sa.PrimaryKeyConstraint("id", name="pk_unmapped_track_candidates"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("id", name="pk_unmapped_track_candidates")
     )
     op.create_index(
         "ix_unmapped_track_candidates_geom",
@@ -1381,7 +1361,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "condition_reports",
         sa.Column(
             "id",
@@ -1469,8 +1449,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_condition_reports"),
         sa.UniqueConstraint(
             "user_id", "client_uuid", name="uq_condition_reports_user_client_uuid"
-        ),
-        if_not_exists=True,
+        )
     )
     op.create_index(
         "ix_condition_reports_geom", "condition_reports", ["geom"], postgresql_using="gist",
@@ -1488,7 +1467,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_condition_reports_user_id", "condition_reports", ["user_id"], if_not_exists=True)
 
-    op.create_table(
+    create_table_exact(
         "condition_report_votes",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("report_id", postgresql.UUID(as_uuid=True), nullable=False),
@@ -1519,8 +1498,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_condition_report_votes"),
         sa.UniqueConstraint(
             "report_id", "user_id", name="uq_condition_report_votes_report_user"
-        ),
-        if_not_exists=True,
+        )
     )
     op.create_index(
         "ix_condition_report_votes_report_type",
@@ -1529,7 +1507,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "rainfall_snapshots",
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("grid_cell_id", sa.Text(), nullable=False),
@@ -1561,8 +1539,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_rainfall_snapshots"),
         sa.UniqueConstraint(
             "grid_cell_id", "fetched_at", name="uq_rainfall_snapshots_cell_fetched"
-        ),
-        if_not_exists=True,
+        )
     )
     op.create_index(
         "ix_rainfall_snapshots_centroid_geom",
@@ -1578,7 +1555,7 @@ def upgrade() -> None:
         if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "offline_packs",
         sa.Column("pack_id", sa.Text(), nullable=False),
         sa.Column("name", sa.Text(), nullable=False),
@@ -1621,8 +1598,7 @@ def upgrade() -> None:
             "status IN ('building','ready','failed')",
             name="status_valid",
         ),
-        sa.PrimaryKeyConstraint("pack_id", name="pk_offline_packs"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("pack_id", name="pk_offline_packs")
     )
     op.create_index(
         "ix_offline_packs_bbox_geom", "offline_packs", ["bbox_geom"], postgresql_using="gist",

@@ -21,8 +21,9 @@ def upgrade() -> None:
     op.add_column(
         "oauth_authorization_codes",
         sa.Column("user_token_version", sa.Integer(), nullable=True),
+        if_not_exists=True,
     )
 
 
 def downgrade() -> None:
-    op.drop_column("oauth_authorization_codes", "user_token_version")
+    op.drop_column("oauth_authorization_codes", "user_token_version", if_exists=True)

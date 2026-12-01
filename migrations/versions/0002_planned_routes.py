@@ -13,6 +13,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
+from trailforge.db.migration_ddl import create_table_exact
+
 # revision identifiers, used by Alembic.
 revision: str = "0002_planned_routes"
 down_revision: str | Sequence[str] | None = "0001_initial_spatial_schema"
@@ -21,7 +23,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.create_table(
+    create_table_exact(
         "planned_routes",
         sa.Column(
             "id",
@@ -62,8 +64,7 @@ def upgrade() -> None:
             name="fk_planned_routes_user_id_users",
             ondelete="CASCADE",
         ),
-        sa.PrimaryKeyConstraint("id", name="pk_planned_routes"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("id", name="pk_planned_routes")
     )
     op.create_index("ix_planned_routes_user_id", "planned_routes", ["user_id"], unique=False, if_not_exists=True)
 

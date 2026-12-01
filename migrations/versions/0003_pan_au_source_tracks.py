@@ -14,6 +14,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
+from trailforge.db.migration_ddl import create_table_exact
+
 # revision identifiers, used by Alembic.
 revision: str = "0003_pan_au_source_tracks"
 down_revision: str | Sequence[str] | None = "0002_planned_routes"
@@ -66,7 +68,7 @@ def _replace_check(table_name: str, constraint_name: str, condition: str) -> Non
 def upgrade() -> None:
     # 1. Strict Tier A source table for ACT / TAS / QLD / WA / SA / NT official state tracks
     #    (keeps source_tracks_vic & source_tracks_nsw 100% untouched for backward compatibility)
-    op.create_table(
+    create_table_exact(
         "source_tracks_au_state",
         sa.Column(
             "id",
@@ -115,8 +117,7 @@ def upgrade() -> None:
             "source_layer",
             "source_feature_id",
             name="uq_source_tracks_au_state_feat",
-        ),
-        if_not_exists=True,
+        )
     )
     op.create_index(
         "ix_source_tracks_au_state_geom",

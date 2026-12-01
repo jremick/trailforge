@@ -22,7 +22,7 @@ _NT_ROADS = "https://roadreport.nt.gov.au/api/Obstruction/GetAll"
 
 def upgrade() -> None:
     for table in ("closures_alerts", "feed_sync_status"):
-        op.add_column(table, sa.Column("dataset_key", sa.Text(), nullable=False, server_default="live"))
+        op.add_column(table, sa.Column("dataset_key", sa.Text(), nullable=False, server_default="live"), if_not_exists=True)
 
     # Only backfill unambiguous records from the known default payload shapes. Existing
     # alerts from alternate or uncertain sources keep their IDs and links in legacy scope.
@@ -56,7 +56,8 @@ def upgrade() -> None:
     op.create_primary_key("pk_feed_sync_status", "feed_sync_status", ["feed_name", "dataset_key"])
 
     op.add_column(
-        "closures_alerts", sa.Column("is_regional", sa.Boolean(), nullable=False, server_default=sa.false())
+        "closures_alerts", sa.Column("is_regional", sa.Boolean(), nullable=False, server_default=sa.false()),
+        if_not_exists=True,
     )
     op.execute(
         "UPDATE closures_alerts SET is_regional = true "
@@ -91,10 +92,10 @@ def downgrade() -> None:
         END $$
     """)
     op.drop_index("ix_closures_alerts_regional_geom", table_name="closures_alerts", if_exists=True)
-    op.drop_column("closures_alerts", "is_regional")
+    op.drop_column("closures_alerts", "is_regional", if_exists=True)
     op.drop_constraint("pk_feed_sync_status", "feed_sync_status", type_="primary", if_exists=True)
     op.create_primary_key("pk_feed_sync_status", "feed_sync_status", ["feed_name"])
     op.drop_constraint("uq_closures_alerts_feed_ext", "closures_alerts", type_="unique", if_exists=True)
     op.create_unique_constraint("uq_closures_alerts_feed_ext", "closures_alerts", ["source_feed", "external_id"])
     for table in ("closures_alerts", "feed_sync_status"):
-        op.drop_column(table, "dataset_key")
+        op.drop_column(table, "dataset_key", if_exists=True)

@@ -62,7 +62,7 @@ Create a new Railway project (e.g., `trailforge-prod`) and add the three service
 
 ### Service 2: `api` (FastAPI + Alembic + GIS API)
 
-Choose either zero-build prebuilt GHCR images (recommended) or the repository Infrastructure as Code file [`.railway/railway.ts`](../../.railway/railway.ts). [`deploy/railway/railway.ts.example`](./railway.ts.example) is a separate three-service GHCR template (PostGIS + api + worker), not the file Railway reads. Config as Code (`railway.toml`) stopped being read on `2026-12-01`.
+Choose either zero-build prebuilt GHCR images (recommended) or the repository Infrastructure as Code file [`.railway/railway.ts`](../../.railway/railway.ts). [`deploy/railway/railway.ts.example`](./railway.ts.example) is a separate three-service GHCR template (PostGIS + api + worker). Railway does not read `.railway/` during deploys. Published docs checked on 1 Dec 2026 say Config as Code (`railway.toml`) stays readable for services that use it until `2027-01-01`. This `api` service runs from a GHCR image and did not read `railway.toml`; that file stays deleted.
 
 > **Always run `alembic upgrade head` in Pre-Deploy Command (not Start Command):** Railway starts the 300 s `/api/health` timeout as soon as `startCommand` launches, and detaches `/data` from the old replica first. Putting `alembic upgrade head` in **Pre-Deploy Command** (with a `600 s` timeout) lets heavy migrations across large Pan-Australia tables finish **before** the healthcheck clock starts — and keeps the previous healthy replica serving traffic with zero downtime if a migration ever fails.
 
@@ -83,13 +83,13 @@ Choose either zero-build prebuilt GHCR images (recommended) or the repository In
      ```
   4. Set **Healthcheck Path** to `/api/health` and **Healthcheck Timeout** to `300`.
 - **Option B — Infrastructure as Code ([`.railway/railway.ts`](../../.railway/railway.ts)):**
-  1. The repository already contains [`.railway/railway.ts`](../../.railway/railway.ts) for the `api` service (`export const partial = "api"`, so PostGIS and `worker` stay dashboard-managed). Install the `railway` SDK and preview with `railway config plan` before `railway config apply`. Copy [`deploy/railway/railway.ts.example`](./railway.ts.example) only when you want the optional three-service GHCR template instead.
-  2. The checked-in api config is the former `railway.toml` settings, with the healthcheck timeout raised:
-     - `build.builder = "DOCKERFILE"`, `build.dockerfilePath = "Dockerfile"`
-     - `preDeploy = ["alembic upgrade head"]`
-     - `start = "sh -c 'exec uvicorn trailforge.api.main:app --host 0.0.0.0 --port ${PORT:-8000}'"`
-     - `healthcheck = "/api/health"` (`healthcheckTimeout = 300`, `restartPolicyType = "ON_FAILURE"`, `restartPolicyMaxRetries = 5`)
-  3. The live `api` service runs `ghcr.io/jremick/trailforge-backend:latest`. Its dashboard start and pre-deploy commands are not stored in this repository and were observed to differ from the commands above. Confirm which pair is intended before `railway config apply`. This file does not declare an image source.
+  1. The repository already contains [`.railway/railway.ts`](../../.railway/railway.ts) for the `api` service (`export const partial = "api"`, so PostGIS and `worker` stay dashboard-managed). Install the `railway` SDK, run `railway config plan`, and apply only with Jarel's yes. Copy [`deploy/railway/railway.ts.example`](./railway.ts.example) only when you want the optional three-service GHCR template instead.
+  2. The checked-in api file does not set a builder, image, start command, or pre-deploy command, so an apply leaves the live GHCR service and its dashboard commands alone. It does set:
+     - `healthcheckPath = "/api/health"`
+     - `healthcheckTimeout = 300`
+     - `preDeployTimeoutSeconds = 600`
+     - `restartPolicyType = "ON_FAILURE"`, `restartPolicyMaxRetries = 5`
+  3. The live `api` service runs `ghcr.io/jremick/trailforge-backend:latest`. Its dashboard start and pre-deploy commands are not in this file.
 
 For both options:
 1. Attach a **Persistent Volume** mounted at `/data` (stores `/data/uploads`, `/data/tiles`, `/data/packs`, `/data/cache`).

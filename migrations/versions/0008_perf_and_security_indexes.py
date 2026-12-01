@@ -157,6 +157,29 @@ def upgrade() -> None:
         )
     )
     op.drop_index("ix_users_lower_email", table_name="users", if_exists=True)
+    # A non-unique index of this name would make CREATE UNIQUE INDEX IF NOT EXISTS
+    # a no-op after uq_users_email is dropped, leaving emails non-unique.
+    op.execute(
+        sa.text(
+            """
+            DO $$
+            BEGIN
+                IF EXISTS (
+                    SELECT 1
+                    FROM pg_class AS idx
+                    JOIN pg_namespace AS ns ON ns.oid = idx.relnamespace
+                    JOIN pg_index AS ix ON ix.indexrelid = idx.oid
+                    WHERE ns.nspname = current_schema()
+                      AND idx.relname = 'uq_users_lower_email'
+                      AND ix.indisunique IS NOT TRUE
+                ) THEN
+                    RAISE EXCEPTION
+                        'uq_users_lower_email exists but is not unique; refusing to drop uq_users_email';
+                END IF;
+            END $$;
+            """
+        )
+    )
     op.execute(sa.text("ALTER TABLE users DROP CONSTRAINT IF EXISTS uq_users_email"))
     op.create_index(
         "uq_users_lower_email",

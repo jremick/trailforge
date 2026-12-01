@@ -13,6 +13,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
+from trailforge.db.migration_ddl import create_table_exact
+
 # revision identifiers, used by Alembic.
 revision: str = "0006_ui_preferences_and_settings"
 down_revision: str | Sequence[str] | None = "0005_user_token_version"
@@ -30,9 +32,10 @@ def upgrade() -> None:
             server_default=sa.text("'{}'::jsonb"),
             nullable=False,
         ),
+        if_not_exists=True,
     )
 
-    op.create_table(
+    create_table_exact(
         "instance_ui_settings",
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column(
@@ -60,11 +63,10 @@ def upgrade() -> None:
             name="fk_instance_ui_settings_updated_by_user_id_users",
             ondelete="SET NULL",
         ),
-        sa.PrimaryKeyConstraint("id", name="pk_instance_ui_settings"),
-        if_not_exists=True,
+        sa.PrimaryKeyConstraint("id", name="pk_instance_ui_settings")
     )
 
 
 def downgrade() -> None:
     op.drop_table("instance_ui_settings", if_exists=True)
-    op.drop_column("users", "ui_preferences")
+    op.drop_column("users", "ui_preferences", if_exists=True)
