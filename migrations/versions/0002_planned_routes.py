@@ -63,10 +63,11 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_planned_routes"),
+        if_not_exists=True,
     )
-    op.create_index("ix_planned_routes_user_id", "planned_routes", ["user_id"], unique=False)
+    op.create_index("ix_planned_routes_user_id", "planned_routes", ["user_id"], unique=False, if_not_exists=True)
 
 
 def downgrade() -> None:
-    op.drop_index("ix_planned_routes_user_id", table_name="planned_routes")
-    op.drop_table("planned_routes")
+    op.drop_index("ix_planned_routes_user_id", table_name="planned_routes", if_exists=True)
+    op.drop_table("planned_routes", if_exists=True)

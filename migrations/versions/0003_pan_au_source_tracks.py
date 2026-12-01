@@ -59,7 +59,7 @@ _V1_POI_PROVIDERS_SQL = (
 
 
 def _replace_check(table_name: str, constraint_name: str, condition: str) -> None:
-    op.drop_constraint(op.f(constraint_name), table_name, type_="check")
+    op.drop_constraint(op.f(constraint_name), table_name, type_="check", if_exists=True)
     op.create_check_constraint(op.f(constraint_name), table_name, condition)
 
 
@@ -116,6 +116,7 @@ def upgrade() -> None:
             "source_feature_id",
             name="uq_source_tracks_au_state_feat",
         ),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_source_tracks_au_state_geom",
@@ -123,18 +124,21 @@ def upgrade() -> None:
         ["geom"],
         unique=False,
         postgresql_using="gist",
+        if_not_exists=True,
     )
     op.create_index(
         "ix_source_tracks_au_state_state_code",
         "source_tracks_au_state",
         ["state_code"],
         unique=False,
+        if_not_exists=True,
     )
     op.create_index(
         "ix_source_tracks_au_state_trail_class",
         "source_tracks_au_state",
         ["trail_class"],
         unique=False,
+        if_not_exists=True,
     )
 
     # 2. Widen existing CHECK constraints to all 8 AU states, 9 track sources, 11 closure feeds,
@@ -185,7 +189,7 @@ def downgrade() -> None:
     _replace_check("source_pois", "ck_source_pois_source_license_valid", _V1_POI_LICENSES_SQL)
     _replace_check("source_pois", "ck_source_pois_source_provider_valid", _V1_POI_PROVIDERS_SQL)
 
-    op.drop_index("ix_source_tracks_au_state_trail_class", table_name="source_tracks_au_state")
-    op.drop_index("ix_source_tracks_au_state_state_code", table_name="source_tracks_au_state")
-    op.drop_index("ix_source_tracks_au_state_geom", table_name="source_tracks_au_state")
-    op.drop_table("source_tracks_au_state")
+    op.drop_index("ix_source_tracks_au_state_trail_class", table_name="source_tracks_au_state", if_exists=True)
+    op.drop_index("ix_source_tracks_au_state_state_code", table_name="source_tracks_au_state", if_exists=True)
+    op.drop_index("ix_source_tracks_au_state_geom", table_name="source_tracks_au_state", if_exists=True)
+    op.drop_table("source_tracks_au_state", if_exists=True)

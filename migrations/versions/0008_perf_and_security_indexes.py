@@ -34,6 +34,7 @@ def upgrade() -> None:
             nullable=False,
             server_default=sa.text("false"),
         ),
+        if_not_exists=True,
     )
     op.execute(
         sa.text(
@@ -58,6 +59,7 @@ def upgrade() -> None:
     op.add_column(
         "oauth_authorization_codes",
         sa.Column("token_family_id", postgresql.UUID(as_uuid=True), nullable=True),
+        if_not_exists=True,
     )
 
     # 4. GIN trigram indexes for substring ILIKE searches across tracks, POIs, and parks
@@ -166,34 +168,37 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("uq_users_lower_email", table_name="users")
+    op.drop_index("uq_users_lower_email", table_name="users", if_exists=True)
+    op.execute(sa.text("ALTER TABLE users DROP CONSTRAINT IF EXISTS uq_users_email"))
     op.create_unique_constraint("uq_users_email", "users", ["email"])
-    op.create_index("ix_users_lower_email", "users", [sa.text("lower(email)")], unique=False)
+    op.create_index("ix_users_lower_email", "users", [sa.text("lower(email)")], unique=False, if_not_exists=True)
 
     op.create_index(
         "ix_usage_metrics_hourly_bucket_hour",
         "usage_metrics_hourly",
         ["bucket_hour"],
         unique=False,
+        if_not_exists=True,
     )
     op.create_index(
         "ix_segment_closure_links_segment_id",
         "segment_closure_links",
         ["segment_id"],
         unique=False,
+        if_not_exists=True,
     )
-    op.create_index("ix_invite_codes_code", "invite_codes", ["code"], unique=False)
+    op.create_index("ix_invite_codes_code", "invite_codes", ["code"], unique=False, if_not_exists=True)
 
-    op.drop_index("ix_invite_codes_created_at", table_name="invite_codes")
-    op.drop_index("ix_users_created_at", table_name="users")
-    op.drop_index("ix_condition_reports_photo_url", table_name="condition_reports")
-    op.drop_index("ix_condition_reports_track_status_created", table_name="condition_reports")
+    op.drop_index("ix_invite_codes_created_at", table_name="invite_codes", if_exists=True)
+    op.drop_index("ix_users_created_at", table_name="users", if_exists=True)
+    op.drop_index("ix_condition_reports_photo_url", table_name="condition_reports", if_exists=True)
+    op.drop_index("ix_condition_reports_track_status_created", table_name="condition_reports", if_exists=True)
 
-    op.drop_index("ix_capad_parks_name_trgm", table_name="capad_parks")
-    op.drop_index("ix_pois_name_trgm", table_name="pois")
-    op.drop_index("ix_tracks_name_trgm", table_name="tracks")
+    op.drop_index("ix_capad_parks_name_trgm", table_name="capad_parks", if_exists=True)
+    op.drop_index("ix_pois_name_trgm", table_name="pois", if_exists=True)
+    op.drop_index("ix_tracks_name_trgm", table_name="tracks", if_exists=True)
 
-    op.drop_column("oauth_authorization_codes", "token_family_id")
+    op.drop_column("oauth_authorization_codes", "token_family_id", if_exists=True)
 
-    op.drop_index("ix_track_segment_grades_hotspot", table_name="track_segment_grades")
-    op.drop_column("track_segment_grades", "is_obstacle_hotspot")
+    op.drop_index("ix_track_segment_grades_hotspot", table_name="track_segment_grades", if_exists=True)
+    op.drop_column("track_segment_grades", "is_obstacle_hotspot", if_exists=True)

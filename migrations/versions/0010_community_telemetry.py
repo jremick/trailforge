@@ -68,7 +68,7 @@ def upgrade() -> None:
         "community_consent_confirmed", sa.Boolean(), nullable=False, server_default=sa.false()
     ))
     _backfill_contribution_key_ids()
-    op.create_index("ix_trips_contribution_key_id", "trips", ["contribution_key_id"])
+    op.create_index("ix_trips_contribution_key_id", "trips", ["contribution_key_id"], if_not_exists=True)
     for name, axis in (("public_cell_lon", "X"), ("public_cell_lat", "Y")):
         op.add_column("unmapped_track_candidates", sa.Column(
             name, sa.Double(),
@@ -82,6 +82,7 @@ def upgrade() -> None:
         "ix_unmapped_track_candidates_public_recent", "unmapped_track_candidates",
         [sa.text("created_at DESC"), sa.text("id DESC")],
         postgresql_where=sa.text("status <> 'rejected'"),
+        if_not_exists=True,
     )
 
     # Existing aggregates were computed per traversal, sometimes including unlinked legacy rows.
@@ -173,17 +174,18 @@ def upgrade() -> None:
         "offline_pack_telemetry_revisions",
         sa.Column("region_id", sa.Text(), primary_key=True),
         sa.Column("revision", sa.Uuid(), nullable=False),
+        if_not_exists=True,
     )
 
 def downgrade() -> None:
     # Old derivatives cannot be reconstructed without the previous privacy policy.
-    op.drop_table("offline_pack_telemetry_revisions")
+    op.drop_table("offline_pack_telemetry_revisions", if_exists=True)
     op.drop_column("offline_packs", "community_telemetry_revision")
     op.drop_column("offline_packs", "community_telemetry_policy")
     op.drop_column("condition_reports", "eligible_resolve_count")
-    op.drop_index("ix_unmapped_track_candidates_public_recent", "unmapped_track_candidates")
+    op.drop_index("ix_unmapped_track_candidates_public_recent", "unmapped_track_candidates", if_exists=True)
     op.drop_column("unmapped_track_candidates", "public_cell_lat")
     op.drop_column("unmapped_track_candidates", "public_cell_lon")
-    op.drop_index("ix_trips_contribution_key_id", table_name="trips")
+    op.drop_index("ix_trips_contribution_key_id", table_name="trips", if_exists=True)
     op.drop_column("trips", "community_consent_confirmed")
     op.drop_column("trips", "contribution_key_id")

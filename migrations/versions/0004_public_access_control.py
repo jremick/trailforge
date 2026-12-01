@@ -23,7 +23,7 @@ depends_on: str | Sequence[str] | None = None
 def upgrade() -> None:
     # 1. Update Tier C `users` table for public access control (role admin/member, suspension,
     #    and invite provenance). Strictly zero OSM ODbL impact.
-    op.drop_constraint(op.f("ck_users_role_valid"), "users", type_="check")
+    op.drop_constraint(op.f("ck_users_role_valid"), "users", type_="check", if_exists=True)
     op.execute(sa.text("UPDATE users SET role = 'member' WHERE role NOT IN ('admin', 'member')"))
     op.alter_column(
         "users",
@@ -80,8 +80,9 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name="pk_invite_codes"),
         sa.UniqueConstraint("code", name="uq_invite_codes_code"),
+        if_not_exists=True,
     )
-    op.create_index("ix_invite_codes_code", "invite_codes", ["code"], unique=False)
+    op.create_index("ix_invite_codes_code", "invite_codes", ["code"], unique=False, if_not_exists=True)
 
     # 3. Tier C `usage_metrics_hourly` table for zero-Redis hourly API usage telemetry
     op.create_table(
@@ -98,26 +99,28 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("bucket_hour", "route_group", name="pk_usage_metrics_hourly"),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_usage_metrics_hourly_bucket_hour",
         "usage_metrics_hourly",
         ["bucket_hour"],
         unique=False,
+        if_not_exists=True,
     )
 
 
 def downgrade() -> None:
-    op.drop_index("ix_usage_metrics_hourly_bucket_hour", table_name="usage_metrics_hourly")
-    op.drop_table("usage_metrics_hourly")
+    op.drop_index("ix_usage_metrics_hourly_bucket_hour", table_name="usage_metrics_hourly", if_exists=True)
+    op.drop_table("usage_metrics_hourly", if_exists=True)
 
-    op.drop_index("ix_invite_codes_code", table_name="invite_codes")
-    op.drop_table("invite_codes")
+    op.drop_index("ix_invite_codes_code", table_name="invite_codes", if_exists=True)
+    op.drop_table("invite_codes", if_exists=True)
 
     op.drop_column("users", "invited_by_code")
     op.drop_column("users", "disabled_at")
 
-    op.drop_constraint(op.f("ck_users_role_valid"), "users", type_="check")
+    op.drop_constraint(op.f("ck_users_role_valid"), "users", type_="check", if_exists=True)
     op.execute(sa.text("UPDATE users SET role = 'user' WHERE role = 'member'"))
     op.alter_column(
         "users",

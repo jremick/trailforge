@@ -48,11 +48,11 @@ def upgrade() -> None:
         "WHERE feed_name IN ('qld_des_alerts', 'nt_securent')"
     )
 
-    op.drop_constraint("uq_closures_alerts_feed_ext", "closures_alerts", type_="unique")
+    op.drop_constraint("uq_closures_alerts_feed_ext", "closures_alerts", type_="unique", if_exists=True)
     op.create_unique_constraint(
         "uq_closures_alerts_feed_ext", "closures_alerts", ["source_feed", "dataset_key", "external_id"]
     )
-    op.drop_constraint("pk_feed_sync_status", "feed_sync_status", type_="primary")
+    op.drop_constraint("pk_feed_sync_status", "feed_sync_status", type_="primary", if_exists=True)
     op.create_primary_key("pk_feed_sync_status", "feed_sync_status", ["feed_name", "dataset_key"])
 
     op.add_column(
@@ -73,6 +73,7 @@ def upgrade() -> None:
         ["geom"],
         postgresql_using="gist",
         postgresql_where=sa.text("is_regional IS TRUE"),
+        if_not_exists=True,
     )
 
 
@@ -89,11 +90,11 @@ def downgrade() -> None:
             END IF;
         END $$
     """)
-    op.drop_index("ix_closures_alerts_regional_geom", table_name="closures_alerts")
+    op.drop_index("ix_closures_alerts_regional_geom", table_name="closures_alerts", if_exists=True)
     op.drop_column("closures_alerts", "is_regional")
-    op.drop_constraint("pk_feed_sync_status", "feed_sync_status", type_="primary")
+    op.drop_constraint("pk_feed_sync_status", "feed_sync_status", type_="primary", if_exists=True)
     op.create_primary_key("pk_feed_sync_status", "feed_sync_status", ["feed_name"])
-    op.drop_constraint("uq_closures_alerts_feed_ext", "closures_alerts", type_="unique")
+    op.drop_constraint("uq_closures_alerts_feed_ext", "closures_alerts", type_="unique", if_exists=True)
     op.create_unique_constraint("uq_closures_alerts_feed_ext", "closures_alerts", ["source_feed", "external_id"])
     for table in ("closures_alerts", "feed_sync_status"):
         op.drop_column(table, "dataset_key")

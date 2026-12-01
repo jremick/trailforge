@@ -102,6 +102,9 @@ def upgrade() -> None:
     # 2. Add cached effective_grade and trigram-indexed search_text columns to Tier B tracks
     op.add_column("tracks", sa.Column("effective_grade", sa.Text(), nullable=True))
     op.add_column("tracks", sa.Column("search_text", sa.Text(), nullable=True))
+    # PostgreSQL has no ADD CONSTRAINT IF NOT EXISTS. Drop-then-create keeps a
+    # re-run after a partial apply on the same definition.
+    op.execute("ALTER TABLE tracks DROP CONSTRAINT IF EXISTS ck_tracks_effective_grade_valid")
     op.create_check_constraint(
         op.f("ck_tracks_effective_grade_valid"),
         "tracks",

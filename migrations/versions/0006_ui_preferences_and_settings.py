@@ -61,9 +61,10 @@ def upgrade() -> None:
             ondelete="SET NULL",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_instance_ui_settings"),
+        if_not_exists=True,
     )
 
 
 def downgrade() -> None:
-    op.drop_table("instance_ui_settings")
+    op.drop_table("instance_ui_settings", if_exists=True)
     op.drop_column("users", "ui_preferences")

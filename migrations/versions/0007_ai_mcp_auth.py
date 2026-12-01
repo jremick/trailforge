@@ -60,12 +60,14 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name="pk_personal_access_tokens"),
         sa.UniqueConstraint("token_hash", name="uq_personal_access_tokens_token_hash"),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_personal_access_tokens_user_id",
         "personal_access_tokens",
         ["user_id"],
         unique=False,
+        if_not_exists=True,
     )
 
     # 2. OAuth 2.1 Dynamic Client Registrations (RFC 7591)
@@ -90,13 +92,15 @@ def upgrade() -> None:
             name="auth_method_valid",
         ),
         sa.PrimaryKeyConstraint("client_id", name="pk_oauth_clients"),
+        if_not_exists=True,
     )
-    op.create_index("ix_oauth_clients_created_at", "oauth_clients", ["created_at"], unique=False)
+    op.create_index("ix_oauth_clients_created_at", "oauth_clients", ["created_at"], unique=False, if_not_exists=True)
     op.create_index(
         "ix_oauth_clients_ip_created",
         "oauth_clients",
         ["registered_by_ip_hash", "created_at"],
         unique=False,
+        if_not_exists=True,
     )
 
     # 3. Single-use OAuth 2.1 Authorization Codes (60 s TTL, PKCE S256 mandatory)
@@ -132,18 +136,21 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("code_hash", name="pk_oauth_authorization_codes"),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_oauth_authorization_codes_client_id",
         "oauth_authorization_codes",
         ["client_id"],
         unique=False,
+        if_not_exists=True,
     )
     op.create_index(
         "ix_oauth_authorization_codes_expires_at",
         "oauth_authorization_codes",
         ["expires_at"],
         unique=False,
+        if_not_exists=True,
     )
 
     # 4. OAuth 2.1 Access & Rotating Refresh Tokens (with family-wide reuse revocation)
@@ -187,40 +194,44 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_oauth_tokens"),
         sa.UniqueConstraint("access_token_hash", name="uq_oauth_tokens_access_token_hash"),
         sa.UniqueConstraint("refresh_token_hash", name="uq_oauth_tokens_refresh_token_hash"),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_oauth_tokens_token_family_id",
         "oauth_tokens",
         ["token_family_id"],
         unique=False,
+        if_not_exists=True,
     )
     op.create_index(
         "ix_oauth_tokens_user_id",
         "oauth_tokens",
         ["user_id"],
         unique=False,
+        if_not_exists=True,
     )
     op.create_index(
         "ix_oauth_tokens_client_user",
         "oauth_tokens",
         ["client_id", "user_id"],
         unique=False,
+        if_not_exists=True,
     )
 
 
 def downgrade() -> None:
-    op.drop_index("ix_oauth_tokens_client_user", table_name="oauth_tokens")
-    op.drop_index("ix_oauth_tokens_user_id", table_name="oauth_tokens")
-    op.drop_index("ix_oauth_tokens_token_family_id", table_name="oauth_tokens")
-    op.drop_table("oauth_tokens")
+    op.drop_index("ix_oauth_tokens_client_user", table_name="oauth_tokens", if_exists=True)
+    op.drop_index("ix_oauth_tokens_user_id", table_name="oauth_tokens", if_exists=True)
+    op.drop_index("ix_oauth_tokens_token_family_id", table_name="oauth_tokens", if_exists=True)
+    op.drop_table("oauth_tokens", if_exists=True)
 
-    op.drop_index("ix_oauth_authorization_codes_expires_at", table_name="oauth_authorization_codes")
-    op.drop_index("ix_oauth_authorization_codes_client_id", table_name="oauth_authorization_codes")
-    op.drop_table("oauth_authorization_codes")
+    op.drop_index("ix_oauth_authorization_codes_expires_at", table_name="oauth_authorization_codes", if_exists=True)
+    op.drop_index("ix_oauth_authorization_codes_client_id", table_name="oauth_authorization_codes", if_exists=True)
+    op.drop_table("oauth_authorization_codes", if_exists=True)
 
-    op.drop_index("ix_oauth_clients_ip_created", table_name="oauth_clients")
-    op.drop_index("ix_oauth_clients_created_at", table_name="oauth_clients")
-    op.drop_table("oauth_clients")
+    op.drop_index("ix_oauth_clients_ip_created", table_name="oauth_clients", if_exists=True)
+    op.drop_index("ix_oauth_clients_created_at", table_name="oauth_clients", if_exists=True)
+    op.drop_table("oauth_clients", if_exists=True)
 
-    op.drop_index("ix_personal_access_tokens_user_id", table_name="personal_access_tokens")
-    op.drop_table("personal_access_tokens")
+    op.drop_index("ix_personal_access_tokens_user_id", table_name="personal_access_tokens", if_exists=True)
+    op.drop_table("personal_access_tokens", if_exists=True)

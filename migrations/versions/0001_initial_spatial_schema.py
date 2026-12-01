@@ -73,11 +73,13 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name="pk_source_tracks_osm"),
         sa.UniqueConstraint("osm_way_id", name="uq_source_tracks_osm_osm_way_id"),
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_source_tracks_osm_geom", "source_tracks_osm", ["geom"], postgresql_using="gist"
+        "ix_source_tracks_osm_geom", "source_tracks_osm", ["geom"], postgresql_using="gist",
+        if_not_exists=True,
     )
-    op.create_index("ix_source_tracks_osm_highway", "source_tracks_osm", ["highway"])
+    op.create_index("ix_source_tracks_osm_highway", "source_tracks_osm", ["highway"], if_not_exists=True)
 
     op.create_table(
         "source_tracks_vic",
@@ -116,12 +118,14 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "source_layer", "source_feature_id", name="uq_source_tracks_vic_feature"
         ),
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_source_tracks_vic_geom", "source_tracks_vic", ["geom"], postgresql_using="gist"
+        "ix_source_tracks_vic_geom", "source_tracks_vic", ["geom"], postgresql_using="gist",
+        if_not_exists=True,
     )
-    op.create_index("ix_source_tracks_vic_trail_class", "source_tracks_vic", ["trail_class"])
-    op.create_index("ix_source_tracks_vic_source_layer", "source_tracks_vic", ["source_layer"])
+    op.create_index("ix_source_tracks_vic_trail_class", "source_tracks_vic", ["trail_class"], if_not_exists=True)
+    op.create_index("ix_source_tracks_vic_source_layer", "source_tracks_vic", ["source_layer"], if_not_exists=True)
 
     op.create_table(
         "source_tracks_nsw",
@@ -161,12 +165,14 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "source_layer", "source_feature_id", name="uq_source_tracks_nsw_feature"
         ),
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_source_tracks_nsw_geom", "source_tracks_nsw", ["geom"], postgresql_using="gist"
+        "ix_source_tracks_nsw_geom", "source_tracks_nsw", ["geom"], postgresql_using="gist",
+        if_not_exists=True,
     )
-    op.create_index("ix_source_tracks_nsw_trail_class", "source_tracks_nsw", ["trail_class"])
-    op.create_index("ix_source_tracks_nsw_source_layer", "source_tracks_nsw", ["source_layer"])
+    op.create_index("ix_source_tracks_nsw_trail_class", "source_tracks_nsw", ["trail_class"], if_not_exists=True)
+    op.create_index("ix_source_tracks_nsw_source_layer", "source_tracks_nsw", ["source_layer"], if_not_exists=True)
 
     op.create_table(
         "source_waterways",
@@ -203,12 +209,14 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "source_provider", "source_feature_id", name="uq_source_waterways_feat"
         ),
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_source_waterways_geom", "source_waterways", ["geom"], postgresql_using="gist"
+        "ix_source_waterways_geom", "source_waterways", ["geom"], postgresql_using="gist",
+        if_not_exists=True,
     )
-    op.create_index("ix_source_waterways_perenniality", "source_waterways", ["perenniality"])
-    op.create_index("ix_source_waterways_source_provider", "source_waterways", ["source_provider"])
+    op.create_index("ix_source_waterways_perenniality", "source_waterways", ["perenniality"], if_not_exists=True)
+    op.create_index("ix_source_waterways_source_provider", "source_waterways", ["source_provider"], if_not_exists=True)
 
     op.create_table(
         "source_pois",
@@ -256,10 +264,11 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "source_provider", "source_feature_id", name="uq_source_pois_feature"
         ),
+        if_not_exists=True,
     )
-    op.create_index("ix_source_pois_geom", "source_pois", ["geom"], postgresql_using="gist")
-    op.create_index("ix_source_pois_poi_type", "source_pois", ["poi_type"])
-    op.create_index("ix_source_pois_state", "source_pois", ["state"])
+    op.create_index("ix_source_pois_geom", "source_pois", ["geom"], postgresql_using="gist", if_not_exists=True)
+    op.create_index("ix_source_pois_poi_type", "source_pois", ["poi_type"], if_not_exists=True)
+    op.create_index("ix_source_pois_state", "source_pois", ["state"], if_not_exists=True)
 
     op.create_table(
         "source_capad_parks",
@@ -285,11 +294,13 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name="pk_source_capad_parks"),
         sa.UniqueConstraint("source_feature_id", name="uq_source_capad_parks_source_feature_id"),
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_source_capad_parks_geom", "source_capad_parks", ["geom"], postgresql_using="gist"
+        "ix_source_capad_parks_geom", "source_capad_parks", ["geom"], postgresql_using="gist",
+        if_not_exists=True,
     )
-    op.create_index("ix_source_capad_parks_state_name", "source_capad_parks", ["state", "name"])
+    op.create_index("ix_source_capad_parks_state_name", "source_capad_parks", ["state", "name"], if_not_exists=True)
 
     # -------------------------------------------------------------------------
     # Tier B — Canonical Conflated Network & Reference Tables (5 Tables)
@@ -320,10 +331,12 @@ def upgrade() -> None:
         sa.CheckConstraint("state IN ('VIC','NSW','ACT')", name="state_valid"),
         sa.PrimaryKeyConstraint("id", name="pk_capad_parks"),
         sa.UniqueConstraint("capad_external_id", name="uq_capad_parks_capad_external_id"),
+        if_not_exists=True,
     )
-    op.create_index("ix_capad_parks_geom", "capad_parks", ["geom"], postgresql_using="gist")
+    op.create_index("ix_capad_parks_geom", "capad_parks", ["geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index(
-        "ix_capad_parks_state_lower_name", "capad_parks", ["state", sa.text("lower(name)")]
+        "ix_capad_parks_state_lower_name", "capad_parks", ["state", sa.text("lower(name)")],
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -386,11 +399,12 @@ def upgrade() -> None:
             ondelete="SET NULL",
         ),
         sa.PrimaryKeyConstraint("track_id", name="pk_tracks"),
+        if_not_exists=True,
     )
-    op.create_index("ix_tracks_bbox_geom", "tracks", ["bbox_geom"], postgresql_using="gist")
-    op.create_index("ix_tracks_state_is_active", "tracks", ["state", "is_active"])
-    op.create_index("ix_tracks_lower_name", "tracks", [sa.text("lower(name)")])
-    op.create_index("ix_tracks_alt_names", "tracks", ["alt_names"], postgresql_using="gin")
+    op.create_index("ix_tracks_bbox_geom", "tracks", ["bbox_geom"], postgresql_using="gist", if_not_exists=True)
+    op.create_index("ix_tracks_state_is_active", "tracks", ["state", "is_active"], if_not_exists=True)
+    op.create_index("ix_tracks_lower_name", "tracks", [sa.text("lower(name)")], if_not_exists=True)
+    op.create_index("ix_tracks_alt_names", "tracks", ["alt_names"], postgresql_using="gin", if_not_exists=True)
 
     op.create_table(
         "track_segments",
@@ -529,24 +543,27 @@ def upgrade() -> None:
             ondelete="SET NULL",
         ),
         sa.PrimaryKeyConstraint("segment_id", name="pk_track_segments"),
+        if_not_exists=True,
     )
-    op.create_index("ix_track_segments_geom", "track_segments", ["geom"], postgresql_using="gist")
+    op.create_index("ix_track_segments_geom", "track_segments", ["geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index(
         "ix_track_segments_geom_active",
         "track_segments",
         ["geom"],
         postgresql_using="gist",
         postgresql_where=sa.text("is_active = true"),
+        if_not_exists=True,
     )
-    op.create_index("ix_track_segments_geom_fingerprint", "track_segments", ["geom_fingerprint"])
-    op.create_index("ix_track_segments_track_id_seq", "track_segments", ["track_id", "segment_seq"])
-    op.create_index("ix_track_segments_start_node_key", "track_segments", ["start_node_key"])
-    op.create_index("ix_track_segments_end_node_key", "track_segments", ["end_node_key"])
-    op.create_index("ix_track_segments_capad_park_id", "track_segments", ["capad_park_id"])
+    op.create_index("ix_track_segments_geom_fingerprint", "track_segments", ["geom_fingerprint"], if_not_exists=True)
+    op.create_index("ix_track_segments_track_id_seq", "track_segments", ["track_id", "segment_seq"], if_not_exists=True)
+    op.create_index("ix_track_segments_start_node_key", "track_segments", ["start_node_key"], if_not_exists=True)
+    op.create_index("ix_track_segments_end_node_key", "track_segments", ["end_node_key"], if_not_exists=True)
+    op.create_index("ix_track_segments_capad_park_id", "track_segments", ["capad_park_id"], if_not_exists=True)
     op.create_index(
         "ix_track_segments_active_vehicular_state",
         "track_segments",
         ["is_active", "is_vehicular", "state"],
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -583,21 +600,25 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_segment_reconciliation_log"),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_segment_reconciliation_log_import_run_id",
         "segment_reconciliation_log",
         ["import_run_id"],
+        if_not_exists=True,
     )
     op.create_index(
         "ix_segment_reconciliation_log_old_segment_id",
         "segment_reconciliation_log",
         ["old_segment_id"],
+        if_not_exists=True,
     )
     op.create_index(
         "ix_segment_reconciliation_log_new_segment_id",
         "segment_reconciliation_log",
         ["new_segment_id"],
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -653,11 +674,12 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name="pk_pois"),
         sa.UniqueConstraint("poi_key", name="uq_pois_poi_key"),
+        if_not_exists=True,
     )
-    op.create_index("ix_pois_geom", "pois", ["geom"], postgresql_using="gist")
-    op.create_index("ix_pois_type_state", "pois", ["poi_type", "state"])
-    op.create_index("ix_pois_lower_name", "pois", [sa.text("lower(name)")])
-    op.create_index("ix_pois_nearest_segment_id", "pois", ["nearest_segment_id"])
+    op.create_index("ix_pois_geom", "pois", ["geom"], postgresql_using="gist", if_not_exists=True)
+    op.create_index("ix_pois_type_state", "pois", ["poi_type", "state"], if_not_exists=True)
+    op.create_index("ix_pois_lower_name", "pois", [sa.text("lower(name)")], if_not_exists=True)
+    op.create_index("ix_pois_nearest_segment_id", "pois", ["nearest_segment_id"], if_not_exists=True)
 
     # -------------------------------------------------------------------------
     # Tier C — Independent Intelligence, Community & Live Tables (15 Tables)
@@ -737,20 +759,25 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("segment_id", name="pk_track_segment_grades"),
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_track_segment_grades_effective_grade", "track_segment_grades", ["effective_grade"]
+        "ix_track_segment_grades_effective_grade", "track_segment_grades", ["effective_grade"],
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_track_segment_grades_confidence_level", "track_segment_grades", ["confidence_level"]
+        "ix_track_segment_grades_confidence_level", "track_segment_grades", ["confidence_level"],
+        if_not_exists=True,
     )
     op.create_index(
         "ix_track_segment_grades_last_driven_at",
         "track_segment_grades",
         [sa.text("last_driven_at DESC")],
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_track_segment_grades_wet_risk_level", "track_segment_grades", ["wet_risk_level"]
+        "ix_track_segment_grades_wet_risk_level", "track_segment_grades", ["wet_risk_level"],
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -819,18 +846,21 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name="pk_closures_alerts"),
         sa.UniqueConstraint("source_feed", "external_id", name="uq_closures_alerts_feed_ext"),
+        if_not_exists=True,
     )
-    op.create_index("ix_closures_alerts_geom", "closures_alerts", ["geom"], postgresql_using="gist")
+    op.create_index("ix_closures_alerts_geom", "closures_alerts", ["geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index(
         "ix_closures_alerts_status_state_type",
         "closures_alerts",
         ["status", "state", "alert_type"],
+        if_not_exists=True,
     )
-    op.create_index("ix_closures_alerts_capad_park_id", "closures_alerts", ["capad_park_id"])
+    op.create_index("ix_closures_alerts_capad_park_id", "closures_alerts", ["capad_park_id"], if_not_exists=True)
     op.create_index(
         "ix_closures_alerts_feed_last_seen",
         "closures_alerts",
         ["source_feed", sa.text("last_seen_at DESC")],
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -863,12 +893,15 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("segment_id", "closure_id", name="pk_segment_closure_links"),
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_segment_closure_links_closure_id", "segment_closure_links", ["closure_id"]
+        "ix_segment_closure_links_closure_id", "segment_closure_links", ["closure_id"],
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_segment_closure_links_segment_id", "segment_closure_links", ["segment_id"]
+        "ix_segment_closure_links_segment_id", "segment_closure_links", ["segment_id"],
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -890,6 +923,7 @@ def upgrade() -> None:
             name="last_status_valid",
         ),
         sa.PrimaryKeyConstraint("feed_name", name="pk_feed_sync_status"),
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -920,8 +954,9 @@ def upgrade() -> None:
         sa.CheckConstraint("role IN ('user','moderator','admin')", name="role_valid"),
         sa.PrimaryKeyConstraint("id", name="pk_users"),
         sa.UniqueConstraint("email", name="uq_users_email"),
+        if_not_exists=True,
     )
-    op.create_index("ix_users_lower_email", "users", [sa.text("lower(email)")])
+    op.create_index("ix_users_lower_email", "users", [sa.text("lower(email)")], if_not_exists=True)
 
     op.create_table(
         "vehicle_profiles",
@@ -981,14 +1016,16 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_vehicle_profiles"),
+        if_not_exists=True,
     )
-    op.create_index("ix_vehicle_profiles_user_id", "vehicle_profiles", ["user_id"])
+    op.create_index("ix_vehicle_profiles_user_id", "vehicle_profiles", ["user_id"], if_not_exists=True)
     op.create_index(
         "uq_vehicle_profiles_user_default",
         "vehicle_profiles",
         ["user_id"],
         unique=True,
         postgresql_where=sa.text("is_default = true"),
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -1027,11 +1064,13 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_user_favorites"),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_user_favorites_user_created",
         "user_favorites",
         ["user_id", sa.text("created_at DESC")],
+        if_not_exists=True,
     )
     op.create_index(
         "uq_user_favorites_user_track_only",
@@ -1039,6 +1078,7 @@ def upgrade() -> None:
         ["user_id", "track_id"],
         unique=True,
         postgresql_where=sa.text("segment_id IS NULL"),
+        if_not_exists=True,
     )
     op.create_index(
         "uq_user_favorites_user_segment_only",
@@ -1046,6 +1086,7 @@ def upgrade() -> None:
         ["user_id", "segment_id"],
         unique=True,
         postgresql_where=sa.text("track_id IS NULL"),
+        if_not_exists=True,
     )
     op.create_index(
         "uq_user_favorites_user_track_segment",
@@ -1053,6 +1094,7 @@ def upgrade() -> None:
         ["user_id", "track_id", "segment_id"],
         unique=True,
         postgresql_where=sa.text("track_id IS NOT NULL AND segment_id IS NOT NULL"),
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -1095,10 +1137,12 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name="pk_user_pins"),
         sa.UniqueConstraint("user_id", "client_uuid", name="uq_user_pins_user_client_uuid"),
+        if_not_exists=True,
     )
-    op.create_index("ix_user_pins_geom", "user_pins", ["geom"], postgresql_using="gist")
+    op.create_index("ix_user_pins_geom", "user_pins", ["geom"], postgresql_using="gist", if_not_exists=True)
     op.create_index(
-        "ix_user_pins_user_created", "user_pins", ["user_id", sa.text("created_at DESC")]
+        "ix_user_pins_user_created", "user_pins", ["user_id", sa.text("created_at DESC")],
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -1178,11 +1222,12 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name="pk_trips"),
         sa.UniqueConstraint("user_id", "client_uuid", name="uq_trips_user_client_uuid"),
+        if_not_exists=True,
     )
-    op.create_index("ix_trips_raw_geom", "trips", ["raw_geom"], postgresql_using="gist")
-    op.create_index("ix_trips_trimmed_geom", "trips", ["trimmed_geom"], postgresql_using="gist")
-    op.create_index("ix_trips_user_created", "trips", ["user_id", sa.text("created_at DESC")])
-    op.create_index("ix_trips_match_status", "trips", ["match_status"])
+    op.create_index("ix_trips_raw_geom", "trips", ["raw_geom"], postgresql_using="gist", if_not_exists=True)
+    op.create_index("ix_trips_trimmed_geom", "trips", ["trimmed_geom"], postgresql_using="gist", if_not_exists=True)
+    op.create_index("ix_trips_user_created", "trips", ["user_id", sa.text("created_at DESC")], if_not_exists=True)
+    op.create_index("ix_trips_match_status", "trips", ["match_status"], if_not_exists=True)
 
     op.create_table(
         "telemetry_observations",
@@ -1251,21 +1296,25 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_telemetry_observations"),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_telemetry_observations_segment_observed",
         "telemetry_observations",
         ["segment_id", sa.text("observed_at DESC")],
+        if_not_exists=True,
     )
     op.create_index(
         "ix_telemetry_observations_contribution_hash",
         "telemetry_observations",
         ["contribution_hash"],
+        if_not_exists=True,
     )
     op.create_index(
         "ix_telemetry_observations_segment_vehicle",
         "telemetry_observations",
         ["segment_id", "vehicle_capability_class"],
+        if_not_exists=True,
     )
     op.create_index(
         "ix_telemetry_observations_slow_hotspot_geom",
@@ -1273,6 +1322,7 @@ def upgrade() -> None:
         ["slow_hotspot_geom"],
         postgresql_using="gist",
         postgresql_where=sa.text("slow_hotspot_geom IS NOT NULL"),
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -1309,22 +1359,26 @@ def upgrade() -> None:
             name="status_valid",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_unmapped_track_candidates"),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_unmapped_track_candidates_geom",
         "unmapped_track_candidates",
         ["geom"],
         postgresql_using="gist",
+        if_not_exists=True,
     )
     op.create_index(
         "ix_unmapped_track_candidates_contribution_hash",
         "unmapped_track_candidates",
         ["contribution_hash"],
+        if_not_exists=True,
     )
     op.create_index(
         "ix_unmapped_track_candidates_status_cluster",
         "unmapped_track_candidates",
         ["status", "cluster_key"],
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -1416,19 +1470,23 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "user_id", "client_uuid", name="uq_condition_reports_user_client_uuid"
         ),
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_condition_reports_geom", "condition_reports", ["geom"], postgresql_using="gist"
+        "ix_condition_reports_geom", "condition_reports", ["geom"], postgresql_using="gist",
+        if_not_exists=True,
     )
     op.create_index(
         "ix_condition_reports_segment_status_observed",
         "condition_reports",
         ["segment_id", "status", sa.text("observed_at DESC")],
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_condition_reports_type_status", "condition_reports", ["report_type", "status"]
+        "ix_condition_reports_type_status", "condition_reports", ["report_type", "status"],
+        if_not_exists=True,
     )
-    op.create_index("ix_condition_reports_user_id", "condition_reports", ["user_id"])
+    op.create_index("ix_condition_reports_user_id", "condition_reports", ["user_id"], if_not_exists=True)
 
     op.create_table(
         "condition_report_votes",
@@ -1462,11 +1520,13 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "report_id", "user_id", name="uq_condition_report_votes_report_user"
         ),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_condition_report_votes_report_type",
         "condition_report_votes",
         ["report_id", "vote_type"],
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -1502,17 +1562,20 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "grid_cell_id", "fetched_at", name="uq_rainfall_snapshots_cell_fetched"
         ),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_rainfall_snapshots_centroid_geom",
         "rainfall_snapshots",
         ["centroid_geom"],
         postgresql_using="gist",
+        if_not_exists=True,
     )
     op.create_index(
         "ix_rainfall_snapshots_cell_fetched",
         "rainfall_snapshots",
         ["grid_cell_id", sa.text("fetched_at DESC")],
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -1559,44 +1622,47 @@ def upgrade() -> None:
             name="status_valid",
         ),
         sa.PrimaryKeyConstraint("pack_id", name="pk_offline_packs"),
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_offline_packs_bbox_geom", "offline_packs", ["bbox_geom"], postgresql_using="gist"
+        "ix_offline_packs_bbox_geom", "offline_packs", ["bbox_geom"], postgresql_using="gist",
+        if_not_exists=True,
     )
     op.create_index(
-        "ix_offline_packs_status_region_type", "offline_packs", ["status", "region_type"]
+        "ix_offline_packs_status_region_type", "offline_packs", ["status", "region_type"],
+        if_not_exists=True,
     )
 
 
 def downgrade() -> None:
     # Drop Tier C in reverse dependency order
-    op.drop_table("offline_packs")
-    op.drop_table("rainfall_snapshots")
-    op.drop_table("condition_report_votes")
-    op.drop_table("condition_reports")
-    op.drop_table("unmapped_track_candidates")
-    op.drop_table("telemetry_observations")
-    op.drop_table("trips")
-    op.drop_table("user_pins")
-    op.drop_table("user_favorites")
-    op.drop_table("vehicle_profiles")
-    op.drop_table("users")
-    op.drop_table("feed_sync_status")
-    op.drop_table("segment_closure_links")
-    op.drop_table("closures_alerts")
-    op.drop_table("track_segment_grades")
+    op.drop_table("offline_packs", if_exists=True)
+    op.drop_table("rainfall_snapshots", if_exists=True)
+    op.drop_table("condition_report_votes", if_exists=True)
+    op.drop_table("condition_reports", if_exists=True)
+    op.drop_table("unmapped_track_candidates", if_exists=True)
+    op.drop_table("telemetry_observations", if_exists=True)
+    op.drop_table("trips", if_exists=True)
+    op.drop_table("user_pins", if_exists=True)
+    op.drop_table("user_favorites", if_exists=True)
+    op.drop_table("vehicle_profiles", if_exists=True)
+    op.drop_table("users", if_exists=True)
+    op.drop_table("feed_sync_status", if_exists=True)
+    op.drop_table("segment_closure_links", if_exists=True)
+    op.drop_table("closures_alerts", if_exists=True)
+    op.drop_table("track_segment_grades", if_exists=True)
 
     # Drop Tier B in reverse dependency order
-    op.drop_table("pois")
-    op.drop_table("segment_reconciliation_log")
-    op.drop_table("track_segments")
-    op.drop_table("tracks")
-    op.drop_table("capad_parks")
+    op.drop_table("pois", if_exists=True)
+    op.drop_table("segment_reconciliation_log", if_exists=True)
+    op.drop_table("track_segments", if_exists=True)
+    op.drop_table("tracks", if_exists=True)
+    op.drop_table("capad_parks", if_exists=True)
 
     # Drop Tier A
-    op.drop_table("source_capad_parks")
-    op.drop_table("source_pois")
-    op.drop_table("source_waterways")
-    op.drop_table("source_tracks_nsw")
-    op.drop_table("source_tracks_vic")
-    op.drop_table("source_tracks_osm")
+    op.drop_table("source_capad_parks", if_exists=True)
+    op.drop_table("source_pois", if_exists=True)
+    op.drop_table("source_waterways", if_exists=True)
+    op.drop_table("source_tracks_nsw", if_exists=True)
+    op.drop_table("source_tracks_vic", if_exists=True)
+    op.drop_table("source_tracks_osm", if_exists=True)
