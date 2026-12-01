@@ -270,14 +270,24 @@ def test_mcp_protocol_endpoints_auth_modes_kill_switch_and_cors(
         assert "access-control-allow-credentials" not in opt.headers
 
         for bad_origin in (
-            "javascript:alert(1)",
-            "https://evil.example.com/path",
-            "https://user:pass@evil.example.com",
+            "https://client.example.test/path",
+            "https://client.example.test:not-a-port",
             "not-a-url",
         ):
             bad_opt = client.options("/mcp", headers={"Origin": bad_origin})
-            assert bad_opt.status_code == 204
-            assert bad_opt.headers["access-control-allow-origin"] == "*"
+            assert bad_opt.status_code == 400
+            assert "access-control-allow-origin" not in bad_opt.headers
+
+        for origin_headers in ({}, {"Origin": "null"}):
+            native_opt = client.options("/mcp", headers=origin_headers)
+            assert native_opt.status_code == 204
+            assert native_opt.headers["access-control-allow-origin"] == "*"
+            assert "access-control-allow-credentials" not in native_opt.headers
+
+        loopback_origin = "http://[::1]:5173"
+        loopback_opt = client.options("/mcp", headers={"Origin": loopback_origin})
+        assert loopback_opt.status_code == 204
+        assert loopback_opt.headers["access-control-allow-origin"] == loopback_origin
 
         # Spoofed Host / X-Forwarded-Host must never inject quotes or paths into WWW-Authenticate
         monkeypatch.delenv("TRAILFORGE_PUBLIC_BASE_URL", raising=False)
