@@ -9,6 +9,7 @@ from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -18,6 +19,7 @@ from sqlalchemy import Engine, func, select, text
 from sqlalchemy.orm import Session
 
 from trailforge.api.main import create_app
+from trailforge.api.reports import get_report_photo
 from trailforge.api.reports import router as reports_router
 from trailforge.db.models import ConditionReport, User
 from trailforge.db.session import get_db
@@ -39,6 +41,7 @@ from trailforge.reports.photos import (
     PhotoPathTraversalError,
     PhotoValidationError,
     detect_image_format,
+    open_report_photo,
     resolve_photo_path,
     save_report_photo,
 )
@@ -306,6 +309,46 @@ def test_photo_magic_bytes_size_limit_and_path_confinement(tmp_path: Path) -> No
 
     with pytest.raises(PhotoNotFoundError):
         resolve_photo_path("0123456789abcdef0123456789abcdef.png", uploads_dir=tmp_path)
+
+
+def test_photo_handle_is_stable_and_bounded(tmp_path: Path) -> None:
+    saved = save_report_photo(_make_valid_png_bytes(), uploads_dir=tmp_path)
+    original = saved.path.read_bytes()
+    with open_report_photo(saved.filename, uploads_dir=tmp_path) as (stream, path, mime):
+        assert path == saved.path.resolve()
+        assert mime == "image/png"
+        path.rename(tmp_path / "previous.png")
+        path.write_bytes(b"replacement")
+        assert stream.read() == original
+    assert stream.closed
+
+    with path.open("wb") as photo:
+        photo.truncate(MAX_PHOTO_BYTES + 1)
+    with pytest.raises(PhotoNotFoundError):
+        resolve_photo_path(saved.filename, uploads_dir=tmp_path)
+
+
+def test_photo_route_rechecks_size_after_authorization(tmp_path: Path, monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("TRAILFORGE_UPLOADS_DIR", str(tmp_path))
+    saved = save_report_photo(_make_valid_png_bytes(), uploads_dir=tmp_path)
+    db = Mock(spec=Session)
+    statuses = db.execute.return_value.scalars.return_value
+    statuses.all.return_value = ["active"]
+    photo = get_report_photo(saved.filename, db)
+    assert photo.body == saved.path.read_bytes()
+    assert photo.headers["x-content-type-options"] == "nosniff"
+
+    def grow_during_lookup():
+        with saved.path.open("ab") as handle:
+            handle.truncate(MAX_PHOTO_BYTES + 1)
+        return ["active"]
+
+    statuses.all.side_effect = grow_during_lookup
+    with pytest.raises(HTTPException) as failure:
+        get_report_photo(saved.filename, db)
+    assert failure.value.status_code == 404
 
 
 # -----------------------------------------------------------------------------

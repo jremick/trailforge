@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import io
 import os
 import re
 import stat
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import BinaryIO, Final
 
 from PIL import Image, ImageOps, PngImagePlugin, UnidentifiedImageError
 
@@ -374,12 +377,13 @@ def save_report_photo(
     )
 
 
-def resolve_photo_path(
+@contextmanager
+def open_report_photo(
     filename: str,
     *,
     uploads_dir: Path | str | None = None,
-) -> tuple[Path, str]:
-    """Resolve and strictly confine a photo filename inside the uploads directory."""
+) -> Iterator[tuple[BinaryIO, Path, str]]:
+    """Validate and open a single regular photo relative to the uploads directory."""
     if not filename or "\x00" in filename:
         raise PhotoPathTraversalError("Invalid photo filename")
 
@@ -390,20 +394,39 @@ def resolve_photo_path(
     if match is None:
         raise PhotoPathTraversalError("Invalid photo filename")
 
-    stem, ext = match.groups()
-    media_type = _EXT_TO_MEDIA_TYPE[ext]
-
-    resolved_base = get_uploads_dir(uploads_dir).resolve()
-    candidate = resolved_base / f"{stem}.{ext}"
-    if candidate.parent != resolved_base:
-        raise PhotoPathTraversalError("Photo path escapes uploads directory")
+    media_type = _EXT_TO_MEDIA_TYPE[match.group(2)]
+    base = get_uploads_dir(uploads_dir).resolve()
+    name = os.path.basename(filename)
+    if name != filename:
+        raise PhotoPathTraversalError("Invalid photo filename")
     try:
-        mode = candidate.stat(follow_symlinks=False).st_mode
-    except (FileNotFoundError, NotADirectoryError) as exc:
-        raise PhotoNotFoundError(f"Photo not found: {filename}") from exc
-    if stat.S_ISLNK(mode):
-        raise PhotoPathTraversalError("Symlink photo paths are forbidden")
-    if not stat.S_ISREG(mode):
-        raise PhotoNotFoundError(f"Photo not found: {filename}")
+        directory = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise PhotoPathTraversalError("Symlink photo paths are forbidden") from exc
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            raise PhotoNotFoundError("Photo not found") from exc
+        raise
 
-    return candidate, media_type
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_PHOTO_BYTES:
+            raise PhotoNotFoundError("Photo not found")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            yield stream, base / name, media_type
+    finally:
+        os.close(fd)
+
+
+def resolve_photo_path(
+    filename: str,
+    *,
+    uploads_dir: Path | str | None = None,
+) -> tuple[Path, str]:
+    """Return path metadata. Readers should use open_report_photo to retain the handle."""
+    with open_report_photo(filename, uploads_dir=uploads_dir) as (_, path, media_type):
+        return path, media_type
