@@ -20,6 +20,7 @@ import {
   resolveVectorBasemapSource,
   toPmtilesUrl,
 } from "../style";
+import { syncVectorBasemap } from "../style/basemapVector";
 import type { BasemapId, TileManifestResponse, WaterwayCrossingItem } from "../types";
 import { sampleTrackCourseAtDistance } from "../inspectorHelpers";
 
@@ -119,6 +120,7 @@ function buildCrossingsFeatures(
   };
 }
 
+const MINI_VECTOR_BASEMAP_SOURCE_ID = "mini-vector-basemap";
 const MINI_VECTOR_BASEMAP_LAYER_IDS = [
   "mini-vbase-land",
   "mini-vbase-landcover",
@@ -137,17 +139,15 @@ export function buildCourseMiniMapStyle(
   crossingsFc: FeatureCollection<Point>,
   tileManifest?: TileManifestResponse | null,
   origin?: string,
-  assetsOrigin?: string
+  assetsOrigin?: string,
+  deferVectorBasemap = false
 ): StyleSpecification {
   const showOpenTopo = basemap === "opentopo";
   const showOsm = basemap === "osm";
   const showSat = basemap === "satellite";
   const showOffline = basemap === "offline-topo";
   const showVector = basemap === "vector";
-  // Keep vector basemap visible beneath raster layers so if external raster tiles
-  // throttle or fail, the mini-map always shows crisp topographic terrain & roads
-  // instead of a blank void.
-  const showVectorUnderlay = showVector || showOpenTopo || showOsm;
+  const mountVectorBasemap = showVector && !deferVectorBasemap;
   const showTerrainContext = showOffline || showVector || showOpenTopo;
   const vis = (enabled: boolean): "visible" | "none" => (enabled ? "visible" : "none");
 
@@ -179,7 +179,6 @@ export function buildCourseMiniMapStyle(
       tileSize: 256,
       maxzoom: 19,
     },
-    "mini-vector-basemap": resolveVectorBasemapSource(tileManifest, origin),
     "mini-graticule": {
       type: "geojson",
       data: buildOfflineGraticuleGeoJson(),
@@ -197,6 +196,10 @@ export function buildCourseMiniMapStyle(
       data: EMPTY_FEATURE_COLLECTION,
     },
   };
+
+  if (mountVectorBasemap) {
+    sources[MINI_VECTOR_BASEMAP_SOURCE_ID] = resolveVectorBasemapSource(tileManifest, origin);
+  }
 
   if (useVector && tileManifest) {
     sources["mini-vector"] = {
@@ -232,7 +235,7 @@ export function buildCourseMiniMapStyle(
     {
       id: "mini-vbase-land",
       type: "background",
-      layout: { visibility: vis(showVectorUnderlay) },
+      layout: { visibility: vis(showVector) },
       paint: { "background-color": "#111919" },
     },
     {
@@ -240,7 +243,7 @@ export function buildCourseMiniMapStyle(
       type: "fill",
       source: "mini-vector-basemap",
       "source-layer": "landcover",
-      layout: { visibility: vis(showVectorUnderlay) },
+      layout: { visibility: vis(showVector) },
       paint: {
         "fill-color": [
           "match",
@@ -259,7 +262,7 @@ export function buildCourseMiniMapStyle(
       type: "fill",
       source: "mini-vector-basemap",
       "source-layer": "park",
-      layout: { visibility: vis(showVectorUnderlay) },
+      layout: { visibility: vis(showVector) },
       paint: {
         "fill-color": "#132922",
         "fill-opacity": 0.52,
@@ -271,7 +274,7 @@ export function buildCourseMiniMapStyle(
       source: "mini-vector-basemap",
       "source-layer": "landuse",
       minzoom: 8,
-      layout: { visibility: vis(showVectorUnderlay) },
+      layout: { visibility: vis(showVector) },
       paint: {
         "fill-color": "#1B242E",
         "fill-opacity": 0.72,
@@ -282,7 +285,7 @@ export function buildCourseMiniMapStyle(
       type: "fill",
       source: "mini-vector-basemap",
       "source-layer": "water",
-      layout: { visibility: vis(showVectorUnderlay) },
+      layout: { visibility: vis(showVector) },
       paint: { "fill-color": "#0C2336" },
     },
     {
@@ -290,7 +293,7 @@ export function buildCourseMiniMapStyle(
       type: "line",
       source: "mini-vector-basemap",
       "source-layer": "waterway",
-      layout: { visibility: vis(showVectorUnderlay) },
+      layout: { visibility: vis(showVector) },
       paint: {
         "line-color": "#1D4E6E",
         "line-width": 1.2,
@@ -308,7 +311,7 @@ export function buildCourseMiniMapStyle(
         ["literal", ["motorway", "trunk", "primary", "secondary", "tertiary", "minor"]],
       ],
       layout: {
-        visibility: vis(showVectorUnderlay),
+        visibility: vis(showVector),
         "line-cap": "round",
         "line-join": "round",
       },
@@ -526,12 +529,15 @@ export function buildCourseMiniMapStyle(
     }
   );
 
+  const optionalVectorLayers = new Set<string>(MINI_VECTOR_BASEMAP_LAYER_IDS);
   return {
     version: 8,
     name: "TrailForge Course MiniMap",
     glyphs: resolveGlyphsUrl(assetsOrigin ?? origin),
     sources,
-    layers,
+    layers: mountVectorBasemap
+      ? layers
+      : layers.filter((layer) => !optionalVectorLayers.has(layer.id)),
   };
 }
 
@@ -552,6 +558,8 @@ export class CourseMiniMap {
   private readonly map: maplibregl.Map;
   private readonly options: CourseMiniMapOptions;
   private readonly markers: maplibregl.Marker[] = [];
+  private readonly buildStyle: (basemap: BasemapId, deferVectorBasemap: boolean) =>
+    StyleSpecification;
   private isLoaded = false;
   private pendingCursor: { pt: TrackCoursePoint; color: string } | null = null;
   private activeBasemap: BasemapId;
@@ -571,16 +579,18 @@ export class CourseMiniMap {
     const [minLon, minLat, maxLon, maxLat] = options.bbox;
     const center: [number, number] = [(minLon + maxLon) / 2, (minLat + maxLat) / 2];
 
+    this.buildStyle = (basemap, deferVectorBasemap) => buildCourseMiniMapStyle(
+      basemap,
+      trackFc,
+      crossingsFc,
+      options.tileManifest,
+      origin,
+      window.location.origin,
+      deferVectorBasemap
+    );
     this.map = new maplibregl.Map({
       container,
-      style: buildCourseMiniMapStyle(
-        this.activeBasemap,
-        trackFc,
-        crossingsFc,
-        options.tileManifest,
-        origin,
-        window.location.origin
-      ),
+      style: this.buildStyle(this.activeBasemap, true),
       center,
       zoom: 12,
       attributionControl: false,
@@ -639,6 +649,8 @@ export class CourseMiniMap {
 
     fitImmediately();
 
+    this.map.on("style.load", () => this.applyBasemap());
+
     this.map.on("load", () => {
       this.isLoaded = true;
       this.map.resize();
@@ -671,20 +683,28 @@ export class CourseMiniMap {
 
   setBasemap(basemap: BasemapId): void {
     this.activeBasemap = basemap;
-    if (!this.isLoaded) return;
+    this.applyBasemap();
+  }
+
+  private applyBasemap(): void {
+    if (!this.map.getLayer("mini-bg")) return;
+    const basemap = this.activeBasemap;
+    const showVector = basemap === "vector";
+    syncVectorBasemap(
+      this.map,
+      MINI_VECTOR_BASEMAP_SOURCE_ID,
+      MINI_VECTOR_BASEMAP_LAYER_IDS,
+      showVector ? () => this.buildStyle(basemap, false) : null
+    );
     const setVis = (id: string, visible: boolean): void => {
       if (this.map.getLayer(id)) {
         this.map.setLayoutProperty(id, "visibility", visible ? "visible" : "none");
       }
     };
-    const showVector = basemap === "vector";
-    const showTerrainContext = basemap === "offline-topo" || showVector;
+    const showTerrainContext = basemap === "offline-topo" || showVector || basemap === "opentopo";
     setVis("mini-basemap-opentopo", basemap === "opentopo");
     setVis("mini-basemap-osm", basemap === "osm");
     setVis("mini-basemap-satellite", basemap === "satellite");
-    for (const id of MINI_VECTOR_BASEMAP_LAYER_IDS) {
-      setVis(id, showVector);
-    }
     setVis("mini-hillshade", showTerrainContext);
     setVis("mini-contours", showTerrainContext);
     setVis("mini-waterways", showTerrainContext);

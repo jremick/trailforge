@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-import os
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -18,8 +20,9 @@ from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import URL, Engine, create_engine, make_url, text
 
+from tests.conftest import resolve_test_database_url
 from trailforge.config import get_settings
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -275,15 +278,18 @@ _REJECTED = (
 )
 
 
-def _maintenance_url() -> str:
-    url = ""
-    for key in ("TEST_DATABASE_URL", "DATABASE_URL"):
-        url = (os.environ.get(key) or "").strip()
-        if url:
-            break
-    if not url:
-        url = "postgresql+psycopg://trailforge:trailforge@localhost:5432/trailforge_test"
-    return url.rsplit("/", 1)[0] + "/postgres"
+def _maintenance_url() -> URL:
+    return make_url(resolve_test_database_url()).set(database="postgres")
+
+
+def test_scratch_database_preserves_connection_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "TEST_DATABASE_URL",
+        "postgresql+psycopg:///trailforge_test?host=/tmp/tf/socket&port=55432",
+    )
+    url = _maintenance_url()
+    assert url.database == "postgres"
+    assert url.query == {"host": "/tmp/tf/socket", "port": "55432"}
 
 
 def _error_text(exc: BaseException) -> str:
@@ -297,24 +303,31 @@ def _error_text(exc: BaseException) -> str:
     return "\n".join(parts).lower()
 
 
-def _open_scratch(name: str) -> tuple[Engine, Engine, str]:
-    admin = create_engine(_maintenance_url(), isolation_level="AUTOCOMMIT")
-    url = _maintenance_url().rsplit("/", 1)[0] + f"/{name}"
+@contextmanager
+def _scratch_database(monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
+    # Preserve connection options (including Unix sockets). Never remove a pre-existing DB.
+    maintenance = _maintenance_url()
+    name = f"tf_migration_{uuid.uuid4().hex}"
+    url = maintenance.set(database=name)
+    admin = create_engine(maintenance, isolation_level="AUTOCOMMIT")
     scratch = create_engine(url)
-    with admin.connect() as conn:
-        conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-        conn.execute(text(f'CREATE DATABASE "{name}"'))
-    with scratch.begin() as conn:
-        conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
-    return admin, scratch, url
-
-
-def _close_scratch(admin: Engine, scratch: Engine, name: str) -> None:
-    scratch.dispose()
-    get_settings.cache_clear()
-    with admin.connect() as conn:
-        conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-    admin.dispose()
+    try:
+        with admin.connect() as conn:
+            conn.execute(text(f'CREATE DATABASE "{name}"'))
+        try:
+            with scratch.begin() as conn:
+                conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
+            with monkeypatch.context() as env:
+                env.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
+                get_settings.cache_clear()
+                yield scratch
+        finally:
+            get_settings.cache_clear()
+            scratch.dispose()
+            with admin.connect() as conn:
+                conn.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+    finally:
+        admin.dispose()
 
 
 def _version(engine: Engine) -> str | None:
@@ -343,11 +356,7 @@ def test_weaker_definition_fails_on_its_own(
     label: str,
 ) -> None:
     """Each weakened table, column, constraint, or index fails by itself."""
-    name = "tf_reject_" + case_id.replace("-", "_")
-    admin, scratch, url = _open_scratch(name)
-    try:
-        monkeypatch.setenv("DATABASE_URL", url)
-        get_settings.cache_clear()
+    with _scratch_database(monkeypatch) as scratch:
         cfg = _alembic_config()
         if prepare is not None:
             alembic_command.upgrade(cfg, prepare)
@@ -366,26 +375,13 @@ def test_weaker_definition_fails_on_its_own(
         assert "does not match the migration definition" in message or "refusing to drop" in message
         assert label in message, case_id
         assert _version(scratch) != "0013_community_contributor_trust"
-    finally:
-        _close_scratch(admin, scratch, name)
 
 
 def test_every_revision_upgrade_replays_after_it_applied(
     postgis_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Call each revision's upgrade() again on the schema that revision just created."""
-    name = "trailforge_revision_replay"
-    admin = create_engine(_maintenance_url(), isolation_level="AUTOCOMMIT")
-    scratch_url = _maintenance_url().rsplit("/", 1)[0] + f"/{name}"
-    scratch = create_engine(scratch_url)
-    try:
-        with admin.connect() as conn:
-            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-            conn.execute(text(f'CREATE DATABASE "{name}"'))
-        with scratch.begin() as conn:
-            conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
-        monkeypatch.setenv("DATABASE_URL", scratch_url)
-        get_settings.cache_clear()
+    with _scratch_database(monkeypatch) as scratch:
         cfg = _alembic_config()
         for path in sorted((REPO_ROOT / "migrations" / "versions").glob("*.py")):
             revision = _load_revision(path.name)
@@ -400,29 +396,12 @@ def test_every_revision_upgrade_replays_after_it_applied(
                     transaction.rollback()
                     raise AssertionError(f"{path.name} upgrade() failed on replay") from exc
                 transaction.rollback()
-    finally:
-        scratch.dispose()
-        get_settings.cache_clear()
-        with admin.connect() as conn:
-            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-        admin.dispose()
 
 
 def test_nonunique_lower_email_index_blocks_dropping_email_uniqueness(
     postgis_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    name = "trailforge_email_unique_guard"
-    admin = create_engine(_maintenance_url(), isolation_level="AUTOCOMMIT")
-    scratch_url = _maintenance_url().rsplit("/", 1)[0] + f"/{name}"
-    scratch = create_engine(scratch_url)
-    try:
-        with admin.connect() as conn:
-            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-            conn.execute(text(f'CREATE DATABASE "{name}"'))
-        with scratch.begin() as conn:
-            conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
-        monkeypatch.setenv("DATABASE_URL", scratch_url)
-        get_settings.cache_clear()
+    with _scratch_database(monkeypatch) as scratch:
         alembic_command.upgrade(_alembic_config(), "0007_ai_mcp_auth")
         with scratch.begin() as conn:
             conn.execute(text("DROP INDEX IF EXISTS ix_users_lower_email"))
@@ -441,12 +420,6 @@ def test_nonunique_lower_email_index_blocks_dropping_email_uniqueness(
                 )
             ).scalar_one_or_none()
         assert still_unique == 1
-    finally:
-        scratch.dispose()
-        get_settings.cache_clear()
-        with admin.connect() as conn:
-            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-        admin.dispose()
 
 
 def _catalog(engine: Engine) -> list[tuple[object, ...]]:
@@ -499,14 +472,8 @@ def test_fresh_databases_have_identical_catalogs(
     postgis_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     catalogs = []
-    for suffix in ("a", "b"):
-        name = f"tf_fresh_{suffix}"
-        admin, scratch, url = _open_scratch(name)
-        try:
-            monkeypatch.setenv("DATABASE_URL", url)
-            get_settings.cache_clear()
+    for _ in range(2):
+        with _scratch_database(monkeypatch) as scratch:
             alembic_command.upgrade(_alembic_config(), "head")
             catalogs.append(_catalog(scratch))
-        finally:
-            _close_scratch(admin, scratch, name)
     assert catalogs[0] == catalogs[1]

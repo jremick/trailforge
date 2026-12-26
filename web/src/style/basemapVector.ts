@@ -1,4 +1,9 @@
-import type { ExpressionSpecification, LayerSpecification } from "maplibre-gl";
+import type {
+  ExpressionSpecification,
+  LayerSpecification,
+  Map as MapLibreMap,
+  StyleSpecification,
+} from "maplibre-gl";
 
 export const VECTOR_BASEMAP_SOURCE_ID = "tf-vector-basemap";
 export const DEFAULT_VECTOR_BASEMAP_URL =
@@ -39,6 +44,44 @@ export const VECTOR_BASEMAP_ALL_LAYER_IDS = [
   ...VECTOR_BASEMAP_BOTTOM_LAYER_IDS,
   ...VECTOR_BASEMAP_LABEL_LAYER_IDS,
 ] as const;
+
+type BasemapStyleMap = Pick<
+  MapLibreMap,
+  "addLayer" | "addSource" | "getLayer" | "getSource" | "removeLayer" | "removeSource"
+>;
+
+/** Mount or remove the optional source without rebuilding the rest of the map. */
+export function syncVectorBasemap(
+  map: BasemapStyleMap,
+  sourceId: string,
+  layerIds: readonly string[],
+  buildActiveStyle: (() => StyleSpecification) | null
+): void {
+  const mounted = Boolean(map.getSource(sourceId));
+  if (!buildActiveStyle) {
+    if (mounted) {
+      for (const id of layerIds) {
+        if (map.getLayer(id)) map.removeLayer(id);
+      }
+      // MapLibre cancels pending TileJSON and tile requests when removing the source.
+      map.removeSource(sourceId);
+    }
+    return;
+  }
+  if (mounted) return;
+
+  const style = buildActiveStyle();
+  const source = style.sources[sourceId];
+  if (!source) return;
+  map.addSource(sourceId, source);
+
+  // Insert each group before the next layer in the complete style order.
+  let before: string | undefined;
+  for (const layer of [...style.layers].reverse()) {
+    if (layerIds.includes(layer.id)) map.addLayer(layer, before);
+    if (map.getLayer(layer.id)) before = layer.id;
+  }
+}
 
 export function buildVectorBasemapBottomLayers(
   visibility: "visible" | "none"

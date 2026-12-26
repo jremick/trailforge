@@ -31,6 +31,7 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import AnyUrl
 from sqlalchemy.orm import Session
+from starlette.datastructures import Headers
 from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
@@ -47,6 +48,7 @@ from trailforge.mcp.context import (
     get_mcp_settings,
     invoke_auth_resolver,
     is_mcp_enabled,
+    mcp_cors_allow_origin,
     open_mcp_db_session,
     parse_bearer_token,
     reset_mcp_auth_context,
@@ -129,11 +131,7 @@ def _decode_scope_headers(scope: Scope) -> dict[str, str]:
     return headers
 
 
-def _build_cors_headers(origin: str | None) -> list[tuple[bytes, bytes]]:
-    # Bearer-only / public discovery MCP routes never use cookies -> safe wildcard or bare origin
-    raw_origin = (origin or "").strip()
-    bare = extract_bare_origin(raw_origin) if raw_origin else None
-    allow_origin = bare if (bare is not None and bare == raw_origin.lower()) else "*"
+def _build_cors_headers(allow_origin: str) -> list[tuple[bytes, bytes]]:
     return [
         (b"access-control-allow-origin", allow_origin.encode("latin-1")),
         (b"access-control-allow-methods", MCP_ALLOWED_METHODS.encode("latin-1")),
@@ -262,8 +260,11 @@ class TrailForgeMcpAsgiApp:
 
         cfg = self._resolve_settings(scope)
         headers = _decode_scope_headers(scope)
-        origin = headers.get("origin")
-        cors_headers = _build_cors_headers(origin)
+        allow_origin = mcp_cors_allow_origin(Headers(scope=scope).getlist("origin"))
+        if allow_origin is None:
+            await _send_json_response(send, 400, {"detail": "Invalid Origin header"})
+            return
+        cors_headers = _build_cors_headers(allow_origin)
 
         # Master kill switch (SC-1)
         if not is_mcp_enabled(cfg):

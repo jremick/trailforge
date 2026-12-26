@@ -483,7 +483,10 @@ def validate_redirect_uri(uri: str) -> str:
             "redirect_uri must not contain wildcards, backslashes, or fragments",
         )
 
-    parsed = urlsplit(uri)
+    try:
+        parsed = urlsplit(uri)
+    except ValueError as exc:
+        raise OAuthError("invalid_redirect_uri", "Invalid redirect_uri") from exc
     scheme = parsed.scheme.lower()
     if scheme not in ("https", "http"):
         raise OAuthError(
@@ -537,7 +540,11 @@ def validate_resource_indicator(
         raise OAuthError("invalid_target", "resource parameter exceeds maximum length")
     if "#" in cleaned or any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in cleaned):
         raise OAuthError("invalid_target", "resource parameter contains invalid characters")
-    parsed = urlsplit(cleaned)
+    try:
+        parsed = urlsplit(cleaned)
+        _ = parsed.port
+    except ValueError as exc:
+        raise OAuthError("invalid_target", "Invalid resource URI") from exc
     if parsed.scheme.lower() not in ("https", "http") or not parsed.hostname or parsed.fragment:
         raise OAuthError(
             "invalid_target",
@@ -1580,14 +1587,12 @@ def list_user_oauth_grants(
         entry = grouped.get(client.client_id)
         row_scopes = normalize_scopes(token_row.scope)
         created_utc = as_utc(token_row.created_at)
-        last_used_utc = as_utc(client.last_used_at) if client.last_used_at is not None else None
         if entry is None:
             grouped[client.client_id] = {
                 "client_id": client.client_id,
                 "client_name": client.client_name,
                 "scopes": set(row_scopes),
                 "granted_at": created_utc,
-                "last_used_at": last_used_utc,
                 "active_token_count": 1,
             }
         else:
@@ -1604,7 +1609,8 @@ def list_user_oauth_grants(
                 "client_name": entry["client_name"],
                 "scopes": [s for s in ALL_SCOPES if s in entry["scopes"]],
                 "granted_at": entry["granted_at"],
-                "last_used_at": entry["last_used_at"],
+                # Client.last_used_at is shared by every account using this registration.
+                "last_used_at": None,
                 "active_token_count": entry["active_token_count"],
             }
         )

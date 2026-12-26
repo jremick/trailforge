@@ -22,7 +22,7 @@ import {
   SELECTED_CLOSURE_OUTLINE_LAYER_ID,
   SELECTED_TRACK_LAYER_IDS,
   SELECTED_TRACK_STEEP_LAYER_ID,
-  VECTOR_BASEMAP_BOTTOM_LAYER_IDS,
+  VECTOR_BASEMAP_ALL_LAYER_IDS,
   VECTOR_BASEMAP_SOURCE_ID,
   buildSearchPinGeoJson,
   buildSelectedClosureFilter,
@@ -35,6 +35,8 @@ import {
   poisToGeoJson,
   userPinsToGeoJson,
 } from "./style";
+import { syncVectorBasemap } from "./style/basemapVector";
+import { URL_COORDINATE_DECIMALS } from "./urlState";
 import { getApiBaseUrl } from "./adminHelpers";
 import {
   extractClosureSummaryFromProps,
@@ -67,6 +69,11 @@ import type {
 } from "./types";
 
 let pmtilesProtocolRegistered = false;
+const GPS_CAMERA_EVENT_DATA = { trailForgeGpsMove: true };
+
+function urlCenterKey(lat: number, lon: number): string {
+  return [lat, lon].map(value => value.toFixed(URL_COORDINATE_DECIMALS)).join(",");
+}
 
 /**
  * Register the PMTiles v4 protocol handler and MapLibre GL JS v6 worker URL once.
@@ -221,9 +228,11 @@ export class TrailForgeMap {
   private readonly map: maplibregl.Map;
   private readonly hoverPopup: maplibregl.Popup;
   private isLoaded = false;
+  private gpsCenterKey: string | null = null;
   private currentBasemap: BasemapId;
   private currentLayers: LayerVisibilityState;
   private currentManifest: TileManifestResponse | null = null;
+  private currentTileOrigin = window.location.origin;
   private selectedTrackId: string | null = null;
   private selectedClosureId: string | number | null = null;
   private reportedTileError = false;
@@ -273,12 +282,7 @@ export class TrailForgeMap {
 
     this.map = new maplibregl.Map({
       container,
-      style: buildTrailForgeStyle({
-        initialBasemap: this.currentBasemap,
-        layers: this.currentLayers,
-        origin: window.location.origin,
-        assetsOrigin: window.location.origin,
-      }),
+      style: this.buildCurrentStyle(true),
       center,
       zoom,
       attributionControl: false,
@@ -435,8 +439,25 @@ export class TrailForgeMap {
       }
     });
 
-    this.map.on("moveend", () => {
+    // MapLibre emits an untagged moveend after an idle resize. Resizing during
+    // a camera animation emits only resize, so leave the real movement alone.
+    let resizeOnly = false;
+    this.map.on("resize", () => {
+      resizeOnly = !this.map.isMoving();
+    });
+    this.map.on("moveend", (event) => {
+      const keepGpsView = resizeOnly && this.gpsCenterKey !== null;
+      resizeOnly = false;
       const c = this.map.getCenter();
+      const center = urlCenterKey(c.lat, c.lng);
+      // GPS camera animations can finish or be interrupted after GPS is turned off.
+      if (keepGpsView || ("trailForgeGpsMove" in event && event.trailForgeGpsMove === true)) {
+        this.gpsCenterKey = center;
+        return;
+      }
+      // Zoom, bearing and pitch controls can emit untagged events at the same centre.
+      if (this.gpsCenterKey === center) return;
+      this.gpsCenterKey = null;
       callbacks.onMapMoveEnd?.(c.lat, c.lng, this.map.getZoom());
     });
 
@@ -497,6 +518,8 @@ export class TrailForgeMap {
     this.map.on("style.load", () => {
       if (this.isLoaded) {
         this.onStyleReady();
+      } else {
+        this.applyBasemapVisibility();
       }
     });
   }
@@ -511,20 +534,23 @@ export class TrailForgeMap {
   ): void {
     this.currentManifest = manifest;
     this.loadedIconIds.clear();
-    const fallbackOrigin = options?.isOfflinePack
+    this.currentTileOrigin = options?.isOfflinePack
       ? window.location.origin
       : getApiBaseUrl() || window.location.origin;
-    this.map.setStyle(
-      buildTrailForgeStyle({
-        initialBasemap: this.currentBasemap,
-        layers: this.currentLayers,
-        tileManifest: manifest,
-        origin: fallbackOrigin,
-        assetsOrigin: window.location.origin,
-        selectedTrackId: this.selectedTrackId,
-        selectedClosureId: this.selectedClosureId,
-      })
-    );
+    this.map.setStyle(this.buildCurrentStyle(true), { diff: false });
+  }
+
+  private buildCurrentStyle(deferVectorBasemap: boolean): maplibregl.StyleSpecification {
+    return buildTrailForgeStyle({
+      initialBasemap: this.currentBasemap,
+      layers: this.currentLayers,
+      tileManifest: this.currentManifest,
+      origin: this.currentTileOrigin,
+      assetsOrigin: window.location.origin,
+      selectedTrackId: this.selectedTrackId,
+      selectedClosureId: this.selectedClosureId,
+      deferVectorBasemap,
+    });
   }
 
   /**
@@ -628,7 +654,7 @@ export class TrailForgeMap {
     this.coordPickMode = mode;
     this.container.classList.toggle("pin-drop-active", mode !== null);
     if (mode !== null) {
-      this.hoverPopup.remove();
+      this.clearHoverPopup();
     }
   }
 
@@ -641,9 +667,7 @@ export class TrailForgeMap {
     if (basemap !== "offline-topo") {
       this.reportedTileError = false;
     }
-    if (this.isLoaded) {
-      this.applyBasemapVisibility();
-    }
+    this.applyBasemapVisibility();
   }
 
   setLayerVisibility(layers: LayerVisibilityState): void {
@@ -828,19 +852,16 @@ export class TrailForgeMap {
             ? `${Math.round(current.elev_m)} m`
             : null;
         const meta = [acc, elev].filter(Boolean).join(" · ");
-        this.lastHoverKey = "tf-user-location";
-        this.lastHoverHtml = null;
-        this.hoverPopup
-          .setLngLat([current.lon, current.lat])
-          .setHTML(
-            `<div class="tf-popup-title">My GPS Location</div>
-             <div class="tf-popup-meta">
-               <span class="tf-popup-dot" style="background:#2563EB"></span>
-               <span>${escapeHtml(meta || "Live GPS fix")}</span>
-               <span class="tf-popup-hint">Click to center</span>
-             </div>`
-          )
-          .addTo(this.map);
+        this.showHoverPopup(
+          [current.lon, current.lat],
+          "tf-user-location",
+          `<div class="tf-popup-title">My GPS Location</div>
+           <div class="tf-popup-meta">
+             <span class="tf-popup-dot" style="background:#2563EB"></span>
+             <span>${escapeHtml(meta || "Live GPS fix")}</span>
+             <span class="tf-popup-hint">Click to center</span>
+           </div>`
+        );
       });
 
       btn.addEventListener("mouseleave", () => {
@@ -892,15 +913,18 @@ export class TrailForgeMap {
         center: [lon, lat],
         duration: 420,
         essential: true,
-      });
-      return;
+      }, GPS_CAMERA_EVENT_DATA);
+    } else {
+      this.map.flyTo({
+        center: [lon, lat],
+        zoom: computeLocateTargetZoom(this.map.getZoom()),
+        duration: 650,
+        essential: true,
+      }, GPS_CAMERA_EVENT_DATA);
     }
-    this.map.flyTo({
-      center: [lon, lat],
-      zoom: computeLocateTargetZoom(this.map.getZoom()),
-      duration: 650,
-      essential: true,
-    });
+    // Starting a flight can synchronously emit the previous flight's moveend.
+    // Mark the new view private after that event and before the first frame.
+    this.gpsCenterKey = urlCenterKey(lat, lon);
   }
 
   clearSearchPin(): void {
@@ -912,6 +936,18 @@ export class TrailForgeMap {
     src?.setData(EMPTY_FEATURE_COLLECTION);
   }
 
+  private showHoverPopup(lngLat: maplibregl.LngLatLike, key: string, html: string): void {
+    this.hoverPopup.setLngLat(lngLat);
+    if (this.lastHoverKey !== key || this.lastHoverHtml !== html) {
+      this.lastHoverKey = key;
+      this.lastHoverHtml = html;
+      this.hoverPopup.setHTML(html);
+    }
+    if (!this.hoverPopup.isOpen()) {
+      this.hoverPopup.addTo(this.map);
+    }
+  }
+
   private clearHoverPopup(): void {
     if (this.hoverRafId !== null) {
       window.cancelAnimationFrame(this.hoverRafId);
@@ -920,7 +956,8 @@ export class TrailForgeMap {
     this.pendingHoverEvent = null;
     this.lastHoverKey = null;
     this.lastHoverHtml = null;
-    this.hoverPopup.remove();
+    this.map.getCanvas().style.cursor = "";
+    if (this.hoverPopup.isOpen()) this.hoverPopup.remove();
   }
 
   clearLocationPopups(): void {
@@ -945,6 +982,11 @@ export class TrailForgeMap {
       center: [lon, lat],
       zoom,
     });
+  }
+
+  /** History updates must not copy a GPS-derived view. Explicit Share uses getView(). */
+  getViewForUrl(): ReturnType<TrailForgeMap["getView"]> | null {
+    return this.gpsCenterKey === null ? this.getView() : null;
   }
 
   getView(): { lat: number; lon: number; zoom: number } {
@@ -1140,28 +1182,22 @@ export class TrailForgeMap {
             const metaParts = [kindLabel, payload.state].filter(Boolean);
             const showRegionNote =
               payload.place_class !== "park" && Boolean(payload.region_hint);
-            this.hoverPopup
-              .setLngLat(e.lngLat)
-              .setHTML(
-                `<div class="tf-popup-title">${escapeHtml(payload.name)}</div>
-                 <div class="tf-popup-meta">
-                   <span>${escapeHtml(metaParts.join(" · "))}</span>
-                   <span class="tf-popup-hint">Click to zoom</span>
-                 </div>
-                 ${showRegionNote && payload.region_hint ? `<div class="tf-popup-note">${escapeHtml(payload.region_hint)}</div>` : ""}`
-              )
-              .addTo(this.map);
+            this.showHoverPopup(
+              e.lngLat,
+              `${placeHit.layer.id}:${payload.id}`,
+              `<div class="tf-popup-title">${escapeHtml(payload.name)}</div>
+               <div class="tf-popup-meta">
+                 <span>${escapeHtml(metaParts.join(" · "))}</span>
+                 <span class="tf-popup-hint">Click to zoom</span>
+               </div>
+               ${showRegionNote && payload.region_hint ? `<div class="tf-popup-note">${escapeHtml(payload.region_hint)}</div>` : ""}`
+            );
             return;
           }
         }
       }
 
-      this.map.getCanvas().style.cursor = "";
-      if (this.lastHoverKey !== null) {
-        this.lastHoverKey = null;
-        this.lastHoverHtml = null;
-        this.hoverPopup.remove();
-      }
+      this.clearHoverPopup();
       return;
     }
 
@@ -1178,17 +1214,7 @@ export class TrailForgeMap {
         ""
     );
     const hoverKey = `${layerId}:${featureIdentity}:${this.routePlanMode ? "rp" : "nm"}`;
-    const updateHoverPopup = (html: string): void => {
-      this.hoverPopup.setLngLat(e.lngLat);
-      if (this.lastHoverKey !== hoverKey || this.lastHoverHtml !== html) {
-        this.lastHoverKey = hoverKey;
-        this.lastHoverHtml = html;
-        this.hoverPopup.setHTML(html);
-      }
-      if (!this.hoverPopup.isOpen()) {
-        this.hoverPopup.addTo(this.map);
-      }
-    };
+    const updateHoverPopup = (html: string): void => this.showHoverPopup(e.lngLat, hoverKey, html);
 
     if (layerId === "tf-planned-route-pins-dot") {
       this.map.getCanvas().style.cursor = "pointer";
@@ -1414,20 +1440,24 @@ export class TrailForgeMap {
   }
 
   private applyBasemapVisibility(): void {
+    // Structural readiness comes before any TileJSON or tile finishes loading.
+    if (!this.map.getLayer("basemap-osm-underlay")) return;
     const showOsm = this.currentBasemap === "osm";
     const showOpenTopo = this.currentBasemap === "opentopo";
     const showSat = this.currentBasemap === "satellite";
     const showVector = this.currentBasemap === "vector";
 
+    syncVectorBasemap(
+      this.map,
+      VECTOR_BASEMAP_SOURCE_ID,
+      VECTOR_BASEMAP_ALL_LAYER_IDS,
+      // Wait for the instance's source setting before choosing an online fallback.
+      showVector && this.currentManifest ? () => this.buildCurrentStyle(false) : null
+    );
     this.setLayerVis("basemap-osm-underlay", showOsm);
     this.setLayerVis("basemap-opentopo", showOpenTopo);
     this.setLayerVis("basemap-satellite", showSat);
 
-    for (const id of VECTOR_BASEMAP_BOTTOM_LAYER_IDS) {
-      this.setLayerVis(id, showVector);
-    }
-    this.setLayerVis("tf-vbase-water-name", showVector);
-    this.setLayerVis("tf-vbase-mountain-peak", showVector);
     this.setLayerVis(
       "tf-vbase-road-name",
       showVector && this.currentLayers.highways
