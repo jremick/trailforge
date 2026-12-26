@@ -291,10 +291,14 @@ def test_photo_magic_bytes_size_limit_and_path_confinement(tmp_path: Path) -> No
     # Strict path confinement blocks traversal & symlinks
     outside = tmp_path.parent / "outside_secret.png"
     outside.write_bytes(png_bytes)
-    link_path = tmp_path / "escape.png"
+    link_path = tmp_path / f"{uuid.uuid4().hex}.png"
     link_path.symlink_to(outside)
+    (tmp_path / "unmanaged.png").write_bytes(png_bytes)
 
     for bad_name in [
+        link_path.name,
+        "unmanaged.png",
+        saved_png.filename + "\n",
         "../outside_secret.png",
         "..\\outside_secret.png",
         "subdir/photo.png",

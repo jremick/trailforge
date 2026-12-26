@@ -25,9 +25,7 @@ MAX_STORED_PHOTO_DIMENSION: Final[int] = 2048
 MAX_PHOTO_PIXELS: Final[int] = MAX_PHOTO_DIMENSION * MAX_PHOTO_DIMENSION
 DEFAULT_UPLOADS_DIR: Final[str] = "/tmp/trailforge_uploads"
 
-_SAFE_FILENAME_RE: Final[re.Pattern[str]] = re.compile(
-    r"([A-Za-z0-9][A-Za-z0-9_-]{0,127})\.(jpg|jpeg|png|webp)"
-)
+_PHOTO_NAME: Final[re.Pattern[str]] = re.compile(r"([0-9a-f]{32})\.([a-z]{3,4})")
 
 _EXT_TO_MEDIA_TYPE: Final[dict[str, str]] = {
     "jpg": "image/jpeg",
@@ -384,21 +382,18 @@ def open_report_photo(
     uploads_dir: Path | str | None = None,
 ) -> Iterator[tuple[BinaryIO, Path, str]]:
     """Validate and open a single regular photo relative to the uploads directory."""
-    if not filename or "\x00" in filename:
-        raise PhotoPathTraversalError("Invalid photo filename")
-
-    if "/" in filename or "\\" in filename or ".." in filename or ":" in filename:
-        raise PhotoPathTraversalError("Invalid photo filename")
-
-    match = _SAFE_FILENAME_RE.fullmatch(filename)
+    # Only objects in the namespace used by save_sanitized_report_photo are public.
+    match = _PHOTO_NAME.fullmatch(filename)
     if match is None:
         raise PhotoPathTraversalError("Invalid photo filename")
 
-    media_type = _EXT_TO_MEDIA_TYPE[match.group(2)]
+    identifier = uuid.UUID(hex=match.group(1))
+    extension = next((ext for ext in _EXT_TO_MEDIA_TYPE if ext == match.group(2)), None)
+    if extension is None:
+        raise PhotoPathTraversalError("Invalid photo format")
+    media_type = _EXT_TO_MEDIA_TYPE[extension]
     base = get_uploads_dir(uploads_dir).resolve()
-    name = os.path.basename(filename)
-    if name != filename:
-        raise PhotoPathTraversalError("Invalid photo filename")
+    name = f"{identifier.hex}.{extension}"
     try:
         directory = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
