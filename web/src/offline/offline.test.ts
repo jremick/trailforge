@@ -50,6 +50,7 @@ import {
   enqueueOfflineReport,
   enqueueOfflineTrip,
   flushSyncQueue,
+  generateClientUuid,
   listSyncQueue,
   pinsFromSyncQueue,
 } from "./syncQueue";
@@ -416,6 +417,34 @@ describe("Slice 09 Offline Pack Snapshot store & Sync Queue flush", () => {
     expect((await getOfflineReportsGeoJson())?.features).toHaveLength(1);
     expect((await getOfflineHotspotsGeoJson())?.features).toHaveLength(1);
 
+  });
+
+  it("uses the platform UUID generator when available", () => {
+    const uuid = "10e1f334-bb51-4fc2-9ab5-bf17807769b5";
+    vi.stubGlobal("crypto", { randomUUID: () => uuid });
+    expect(generateClientUuid()).toBe(uuid);
+  });
+
+  it.each([
+    [0x00, "00000000-0000-4000-8000-000000000000"],
+    [0xff, "ffffffff-ffff-4fff-bfff-ffffffffffff"],
+  ] as const)("uses secure bytes for UUIDv4 when randomUUID is unavailable (%i)", (byte, uuid) => {
+    vi.stubGlobal("crypto", {
+      getRandomValues: (bytes: Uint8Array) => bytes.fill(byte),
+    });
+    expect(generateClientUuid()).toBe(uuid);
+  });
+
+  it("rejects new IDs without secure randomness and preserves existing IDs on retry", async () => {
+    setOfflineBackendForTesting(new MemoryOfflineBackend());
+    vi.stubGlobal("crypto", undefined);
+    const pin = { name: "Camp", category: "camp" as const, lon: 148.12, lat: -36.565 };
+    await expect(enqueueOfflinePin("owner-a", pin)).rejects.toThrow(/secure randomness/i);
+    expect(await listSyncQueue("owner-a")).toEqual([]);
+
+    const client_uuid = "10e1f334-bb51-4fc2-9ab5-bf17807769b5";
+    const retry = await enqueueOfflinePin("owner-a", { ...pin, client_uuid });
+    expect(retry.id).toBe(`offline-pin-${client_uuid}`);
   });
 
   it("keeps ownerless legacy records and another account's pending data out of the queue and pin list", async () => {

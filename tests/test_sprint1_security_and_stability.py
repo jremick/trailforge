@@ -39,6 +39,7 @@ from trailforge.api.middleware import (
     SlidingWindowRateLimiter,
     UsageMetricsStore,
     extract_client_ip_from_headers,
+    parse_trusted_proxy_networks,
     reset_rate_limiter,
 )
 from trailforge.auth.security import hash_password
@@ -58,6 +59,13 @@ _STRONG_PRIVACY_SECRET = "b" * 64
 # ---------------------------------------------------------------------------
 # SEC-H1: Proxy Trust, CIDR Verification, Right-to-Left XFF & Bucket Partitioning
 # ---------------------------------------------------------------------------
+
+
+def test_invalid_proxy_warning_omits_config_value(caplog: pytest.LogCaptureFixture) -> None:
+    networks = parse_trusted_proxy_networks("192.0.2.0/24,invalid-private-config")
+    assert [str(network) for network in networks] == ["192.0.2.0/24"]
+    assert "Ignoring invalid trusted proxy CIDR at position 2" in caplog.text
+    assert "invalid-private-config" not in caplog.text
 
 
 def test_sec_h1_proxy_trust_defaults_cidr_and_right_to_left_xff() -> None:
@@ -547,14 +555,23 @@ def test_sec_h5_and_m2_oauth_login_nonce_cookie_and_strict_json_types() -> None:
         }
 
         # 2. GET /api/oauth/authorize issues HttpOnly tf_oauth_login_nonce cookie
-        r_get = client.get("/api/oauth/authorize", params=auth_params)
+        r_get = client.get(
+            "/api/oauth/authorize",
+            params=auth_params,
+            headers={"Cookie": "tf_oauth_login_nonce=malformed.login.nonce"},
+        )
         assert r_get.status_code == 200
         set_cookie = r_get.headers.get("set-cookie", "")
         assert "tf_oauth_login_nonce=" in set_cookie
+        assert "malformed.login.nonce" not in set_cookie
         assert "httponly" in set_cookie.lower()
         csrf_tok = _extract_hidden_input(r_get.text, "csrf_token")
         saved_nonce_cookie = client.cookies.get("tf_oauth_login_nonce")
-        assert saved_nonce_cookie
+        assert saved_nonce_cookie and re.fullmatch(r"[A-Za-z0-9_-]{32}", saved_nonce_cookie)
+        parallel = client.get("/api/oauth/authorize", params=auth_params)
+        assert parallel.status_code == 200
+        assert parallel.cookies.get("tf_oauth_login_nonce") == saved_nonce_cookie
+        assert "max-age=900" in parallel.headers["set-cookie"].lower()
 
         base_login_form = {
             **auth_params,
@@ -577,13 +594,24 @@ def test_sec_h5_and_m2_oauth_login_nonce_cookie_and_strict_json_types() -> None:
         r_no_cookie = client.post("/api/oauth/authorize", data=base_login_form)
         assert r_no_cookie.status_code == 403
 
-        # 3c. Mismatched login nonce cookie also rejected
-        client.cookies.set("tf_oauth_login_nonce", "forged-different-nonce-value")
+        # 3c. A different, correctly formatted login nonce is also rejected.
+        wrong_prefix = "a" if saved_nonce_cookie[0] != "a" else "b"
+        client.cookies.set("tf_oauth_login_nonce", wrong_prefix + saved_nonce_cookie[1:])
         r_wrong_cookie = client.post("/api/oauth/authorize", data=base_login_form)
         assert r_wrong_cookie.status_code == 403
 
-        # 3d. Matching cookie + valid csrf_token succeeds, sets session cookie & clears login nonce
-        client.cookies.set("tf_oauth_login_nonce", saved_nonce_cookie)
+        # 3d. A login retry refreshes the same nonce for the new CSRF token.
+        client.cookies.clear()
+        client.cookies.update(r_get.cookies)
+        retry = client.post(
+            "/api/oauth/authorize", data={**base_login_form, "password": "wrong"}
+        )
+        assert retry.status_code == 401
+        assert retry.cookies.get("tf_oauth_login_nonce") == saved_nonce_cookie
+        assert "max-age=900" in retry.headers["set-cookie"].lower()
+
+        # 3e. Matching cookie + valid csrf_token succeeds, sets session cookie & clears login nonce
+        base_login_form["csrf_token"] = _extract_hidden_input(retry.text, "csrf_token")
         r_login_ok = client.post("/api/oauth/authorize", data=base_login_form)
         assert r_login_ok.status_code == 200, r_login_ok.text
         assert "tf_session=" in (r_login_ok.headers.get("set-cookie") or "")

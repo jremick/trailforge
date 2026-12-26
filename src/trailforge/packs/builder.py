@@ -1982,7 +1982,12 @@ def load_pack_manifest(packs_root: Path | str, region_id: str) -> PackManifest |
     """Load and validate ``manifest.json`` for a built regional pack, or None if missing."""
     region = get_pack_region(region_id)
     base = Path(packs_root).expanduser().resolve()
-    manifest_path = (base / region.region_id / MANIFEST_FILENAME).resolve()
+    region_dir = base / region.region_id
+    manifest_path = region_dir / MANIFEST_FILENAME
+    # A link into another region must not substitute that region's manifest.
+    if region_dir.is_symlink() or manifest_path.is_symlink():
+        return None
+    manifest_path = manifest_path.resolve()
     if not manifest_path.is_relative_to(base) or not manifest_path.is_file():
         return None
     try:

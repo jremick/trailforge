@@ -298,6 +298,7 @@ def test_photo_magic_bytes_size_limit_and_path_confinement(tmp_path: Path) -> No
         "/etc/passwd",
         "escape.png",
         "evil.txt",
+        "report.png\n",
         "bad\x00.png",
     ]:
         with pytest.raises(PhotoPathTraversalError):

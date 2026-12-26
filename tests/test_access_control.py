@@ -245,6 +245,15 @@ def test_packs_public_base_url_emits_r2_urls_and_default_relative_urls(
     assert _build_region_summary(region, tmp_path, published)["status"] == "not_built"
     get_settings.cache_clear()
 
+    # Neither a linked region nor a linked manifest may alias another local pack.
+    other_dir = alps_dir.rename(tmp_path / "other-region")
+    alps_dir.symlink_to(other_dir, target_is_directory=True)
+    assert load_pack_manifest(tmp_path, region.region_id) is None
+    alps_dir.unlink()
+    alps_dir.mkdir()
+    (alps_dir / "manifest.json").symlink_to(other_dir / "manifest.json")
+    assert load_pack_manifest(tmp_path, region.region_id) is None
+
 
 def test_pack_manifest_is_current_enforces_policy_and_revision() -> None:
     from trailforge.grading.live import LIVE_FORMULA_VERSION

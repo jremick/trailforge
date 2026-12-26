@@ -191,14 +191,14 @@ def parse_trusted_proxy_networks(
 ) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
     """Parse comma-separated CIDR strings into normalized IP network objects."""
     nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
-    for part in (raw_cidrs or "").split(","):
+    for index, part in enumerate((raw_cidrs or "").split(","), start=1):
         cleaned = part.strip()
         if not cleaned:
             continue
         try:
             nets.append(ipaddress.ip_network(cleaned, strict=False))
         except ValueError:
-            logger.warning("Ignoring invalid trusted proxy CIDR: %r", cleaned)
+            logger.warning("Ignoring invalid trusted proxy CIDR at position %d", index)
     return tuple(nets)
 
 

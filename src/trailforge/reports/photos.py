@@ -6,6 +6,7 @@ import fcntl
 import io
 import os
 import re
+import stat
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +23,7 @@ MAX_PHOTO_PIXELS: Final[int] = MAX_PHOTO_DIMENSION * MAX_PHOTO_DIMENSION
 DEFAULT_UPLOADS_DIR: Final[str] = "/tmp/trailforge_uploads"
 
 _SAFE_FILENAME_RE: Final[re.Pattern[str]] = re.compile(
-    r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}\.(jpg|jpeg|png|webp)$"
+    r"([A-Za-z0-9][A-Za-z0-9_-]{0,127})\.(jpg|jpeg|png|webp)"
 )
 
 _EXT_TO_MEDIA_TYPE: Final[dict[str, str]] = {
@@ -385,24 +386,24 @@ def resolve_photo_path(
     if "/" in filename or "\\" in filename or ".." in filename or ":" in filename:
         raise PhotoPathTraversalError("Invalid photo filename")
 
-    match = _SAFE_FILENAME_RE.match(filename)
+    match = _SAFE_FILENAME_RE.fullmatch(filename)
     if match is None:
         raise PhotoPathTraversalError("Invalid photo filename")
 
-    ext = match.group(1).lower()
+    stem, ext = match.groups()
     media_type = _EXT_TO_MEDIA_TYPE[ext]
 
-    base_dir = get_uploads_dir(uploads_dir)
-    resolved_base = base_dir.resolve()
-    raw_candidate = resolved_base / filename
-    if raw_candidate.is_symlink():
-        raise PhotoPathTraversalError("Symlink photo paths are forbidden")
-
-    candidate = raw_candidate.resolve()
-    if not candidate.is_relative_to(resolved_base):
+    resolved_base = get_uploads_dir(uploads_dir).resolve()
+    candidate = resolved_base / f"{stem}.{ext}"
+    if candidate.parent != resolved_base:
         raise PhotoPathTraversalError("Photo path escapes uploads directory")
-
-    if not candidate.is_file():
+    try:
+        mode = candidate.stat(follow_symlinks=False).st_mode
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise PhotoNotFoundError(f"Photo not found: {filename}") from exc
+    if stat.S_ISLNK(mode):
+        raise PhotoPathTraversalError("Symlink photo paths are forbidden")
+    if not stat.S_ISREG(mode):
         raise PhotoNotFoundError(f"Photo not found: {filename}")
 
     return candidate, media_type
