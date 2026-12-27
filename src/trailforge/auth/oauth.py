@@ -886,6 +886,12 @@ def _b64url_decode(part: str) -> bytes:
     return base64.urlsafe_b64decode(part + padding)
 
 
+def _csrf_signature(encoded: str, cfg: Settings) -> str:
+    """Sign the encoded nonce using the same domain and wire format in both directions."""
+    message = _CSRF_DOMAIN_SEP + b"." + encoded.encode("ascii")
+    return _b64url_encode(hmac.digest(cfg.auth_secret_key.encode("utf-8"), message, "sha256"))
+
+
 def create_oauth_csrf_nonce(
     *,
     session_binding: str,
@@ -919,12 +925,7 @@ def create_oauth_csrf_nonce(
     }
     body_bytes = json.dumps(body, separators=(",", ":"), sort_keys=True).encode("utf-8")
     encoded = _b64url_encode(body_bytes)
-    sig = hmac.new(
-        cfg.auth_secret_key.encode("utf-8"),
-        _CSRF_DOMAIN_SEP + b"." + encoded.encode("ascii"),
-        hashlib.sha256,
-    ).digest()
-    return f"{encoded}.{_b64url_encode(sig)}"
+    return f"{encoded}.{_csrf_signature(encoded, cfg)}"
 
 
 def verify_oauth_csrf_nonce(
@@ -943,17 +944,13 @@ def verify_oauth_csrf_nonce(
     """Verify an HMAC-signed OAuth CSRF nonce and its exact session + parameter binding."""
     # The issuer uses unpadded base64url and a 32-byte HMAC. Validate before
     # encoding the signed input so malformed text is an ordinary rejection.
-    match = re.fullmatch(r"([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})", token or "")
-    if not match:
+    if not token or not token.isascii():
         return False
-    encoded, sig_b64 = match.groups()
+    encoded, _, sig_b64 = token.partition(".")
+    if not encoded or len(sig_b64) != 43:
+        return False
     cfg = settings or get_settings()
-    expected_sig = hmac.new(
-        cfg.auth_secret_key.encode("utf-8"),
-        _CSRF_DOMAIN_SEP + b"." + encoded.encode("ascii"),
-        hashlib.sha256,
-    ).digest()
-    if not hmac.compare_digest(sig_b64, _b64url_encode(expected_sig)):
+    if not hmac.compare_digest(sig_b64, _csrf_signature(encoded, cfg)):
         return False
     try:
         body = json.loads(_b64url_decode(encoded).decode("utf-8"))
