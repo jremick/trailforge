@@ -888,8 +888,9 @@ def _b64url_decode(part: str) -> bytes:
 
 def _csrf_signature(encoded: str, cfg: Settings) -> str:
     """Sign the encoded nonce using the same domain and wire format in both directions."""
-    message = _CSRF_DOMAIN_SEP + b"." + encoded.encode("ascii")
-    return _b64url_encode(hmac.digest(cfg.auth_secret_key.encode("utf-8"), message, "sha256"))
+    mac = hmac.new(cfg.auth_secret_key.encode("utf-8"), _CSRF_DOMAIN_SEP + b".", hashlib.sha256)
+    mac.update(encoded.encode("ascii"))
+    return _b64url_encode(mac.digest())
 
 
 def create_oauth_csrf_nonce(
@@ -944,7 +945,8 @@ def verify_oauth_csrf_nonce(
     """Verify an HMAC-signed OAuth CSRF nonce and its exact session + parameter binding."""
     # The issuer uses unpadded base64url and a 32-byte HMAC. Validate before
     # encoding the signed input so malformed text is an ordinary rejection.
-    if not token or not token.isascii():
+    # The signed body holds only two fixed-size digests/identifiers and two timestamps.
+    if not token or len(token) > 512 or not token.isascii():
         return False
     encoded, _, sig_b64 = token.partition(".")
     if not encoded or len(sig_b64) != 43:

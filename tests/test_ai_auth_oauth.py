@@ -421,7 +421,7 @@ def test_pkce_s256_validation_and_verification() -> None:
         validate_code_challenge("", "S256")
 
 
-def test_csrf_nonce_rejects_malformed_encoding() -> None:
+def test_csrf_nonce_rejects_malformed_encoding(monkeypatch: pytest.MonkeyPatch) -> None:
     binding = {
         "session_binding": "user:123:tv:1",
         "action": "consent",
@@ -433,7 +433,14 @@ def test_csrf_nonce_rejects_malformed_encoding() -> None:
     }
     nonce = create_oauth_csrf_nonce(**binding)
     _, signature = nonce.split(".")
-    for malformed in (f"é.{signature}", nonce + "=", nonce + ".", nonce + " "):
+
+    def unexpected_signing(*_args: object) -> str:
+        pytest.fail("Malformed nonces must be rejected before computing a MAC")
+
+    monkeypatch.setattr("trailforge.auth.oauth._csrf_signature", unexpected_signing)
+    oversized = "a" * 469 + "." + signature
+    assert len(oversized) == 513
+    for malformed in (f"é.{signature}", nonce + "=", nonce + ".", nonce + " ", oversized):
         assert not verify_oauth_csrf_nonce(malformed, **binding)
 
 
