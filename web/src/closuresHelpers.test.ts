@@ -236,6 +236,15 @@ describe("clickable incident & closure detail helpers", () => {
     expect(rows.map((r) => r.label)).toContain("Last Updated");
   });
 
+  it("decodes entities just once for both feed descriptions and map summaries", () => {
+    const description = "&lt;b&gt;Track&lt;/b&gt; &amp; Basin &amp;lt;ford&amp;gt; &amp;quot;old&amp;quot; &amp;#39;";
+    const expected = "Track & Basin &lt;ford&gt; &quot;old&quot; &#39;";
+    expect(formatClosurePlainText(description)).toBe(expected);
+    const summary = extractClosureSummaryFromProps({ closure_id: 42, description });
+    expect(formatClosurePlainText(summary?.description)).toBe(expected);
+    expect(formatClosurePlainText("&QUOT;Road&quot; &apos;closed&#39;")).toBe(`"Road" 'closed'`);
+  });
+
   it("strips raw HTML tags and entities from agency closure descriptions cleanly", () => {
     const raw =
       '<div style="margin-bottom:20px">This&nbsp;<b>Flood Watch</b> applies to Alpine catchments.</div><p>Check road conditions &amp; river levels.</p>';

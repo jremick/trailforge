@@ -194,6 +194,16 @@ export function summarizeFeedStatus(
   };
 }
 
+const CLOSURE_ENTITIES: Readonly<Record<string, string>> = {
+  nbsp: " ",
+  amp: "&",
+  quot: '"',
+  "#39": "'",
+  apos: "'",
+  lt: "<",
+  gt: ">",
+};
+
 /**
  * Safely convert agency feed descriptions that may contain raw HTML fragments
  * (such as cached VicEmergency `<div>` / `&nbsp;` strings) into clean plain text
@@ -201,15 +211,11 @@ export function summarizeFeedStatus(
  */
 export function formatClosurePlainText(raw: string | null | undefined): string {
   if (!raw) return "";
-  let text = String(raw);
-  // Decode double-encoded entities once before tag stripping when needed
-  text = text
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
+  // Decode once so a literal entity such as &amp;lt; stays text.
+  return String(raw)
+    .replace(/&(nbsp|amp|quot|#39|apos|lt|gt);/gi, (match, name: string) =>
+      CLOSURE_ENTITIES[name.toLowerCase()] ?? match
+    )
     .replace(/<\s*br\s*\/?>/gi, "\n")
     .replace(/<\/\s*(p|div|li|tr|h[1-6])\s*>/gi, "\n")
     .replace(/<\s*li\b[^>]*>/gi, "• ")
@@ -218,7 +224,6 @@ export function formatClosurePlainText(raw: string | null | undefined): string {
     .replace(/ *\n */g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  return text;
 }
 
 /**
@@ -337,7 +342,8 @@ export function extractClosureSummaryFromProps(
     agency: asNonEmptyString(props.agency),
     title: title ?? "Closure / Emergency Alert",
     subtitle: asNonEmptyString(props.subtitle),
-    description: asNonEmptyString(formatClosurePlainText(asNonEmptyString(props.description))),
+    // The inspector formats map and API descriptions at the same point.
+    description: asNonEmptyString(props.description),
     closure_type: asNonEmptyString(props.closure_type) ?? "incident",
     severity: asNonEmptyString(props.severity) ?? "warning",
     status: asNonEmptyString(props.status) ?? "active",

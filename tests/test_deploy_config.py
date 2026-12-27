@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Any
 
 import pytest
 import yaml
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, make_url, text
 
 from tests.conftest import DEFAULT_TEST_DATABASE_URL, resolve_test_database_url
 from trailforge.config import get_settings
@@ -145,6 +146,17 @@ def test_ghcr_compose_parity_with_dev_compose() -> None:
 
 
 @requires_repo_checkout
+def test_release_workflows_queue_until_image_publication_and_deployment_finish() -> None:
+    workflow = _load_yaml(REPO_ROOT / ".github/workflows/release-images.yml")
+    # Separating locks by tag, run ID or job lets a second release replace :latest.
+    assert workflow["concurrency"] == {
+        "group": "trailforge-release-images",
+        "cancel-in-progress": False,
+        "queue": "max",
+    }
+
+
+@requires_repo_checkout
 def test_release_images_workflow_multiarch_oci_and_prerelease_guard() -> None:
     wf_path = REPO_ROOT / ".github" / "workflows" / "release-images.yml"
     assert wf_path.is_file(), "Missing .github/workflows/release-images.yml"
@@ -223,27 +235,21 @@ def test_release_images_workflow_multiarch_oci_and_prerelease_guard() -> None:
         assert "type=gha" in str(build_with["cache-from"])
         assert "type=gha" in str(build_with["cache-to"])
 
-    # Optional Railway instant redeploy job: stable releases only, secret-gated, pinned CLI
+    # Optional Railway deployment job uses the project token and no checkout or installer.
     assert jobs["resolve-tag"]["permissions"] == {}
     assert "deploy-railway" in jobs
     deploy_job = jobs["deploy-railway"]
     assert deploy_job["permissions"] == {}
     assert set(deploy_job["needs"]) == {"resolve-tag", "build-backend"}
     assert "needs.resolve-tag.outputs.is_stable == 'true'" in str(deploy_job["if"])
-    assert len(deploy_job["steps"]) >= 2
-    install_step, deploy_step = deploy_job["steps"][0], deploy_job["steps"][1]
-    assert "RAILWAY_TOKEN" not in (install_step.get("env") or {})
-    install_run = str(install_step["run"])
-    assert "sha256sum -c -" in install_run
-    assert "install.sh" not in install_run
-    assert re.fullmatch(r"[a-f0-9]{64}", str(install_step["env"]["RAILWAY_CLI_SHA256"]))
+    deploy_step, = deploy_job["steps"]
+    assert "uses" not in deploy_step
     assert deploy_step["env"]["RAILWAY_TOKEN"] == "${{ secrets.RAILWAY_TOKEN }}"
+    assert deploy_step["env"]["RAILWAY_SERVICES"] == "${{ vars.RAILWAY_SERVICES || 'api worker' }}"
     deploy_run = str(deploy_step["run"])
-    assert 'if [ -z "${RAILWAY_TOKEN}" ]' in deploy_run
-    assert "set -f" in deploy_run
-    assert 'railway redeploy --service "${svc}" --from-source --yes' in deploy_run
-    assert 'railway deployment list --service "${svc}"' in deploy_run
-    assert "SUCCESS)" in deploy_run
+    assert 'HTTPSConnection("backboard.railway.com", timeout=10)' in deploy_run
+    assert "serviceInstanceDeployV2(" in deploy_run
+    assert "deployment(id: $deploymentId)" in deploy_run
 
     # Optional Cloudflare Worker static-assets deploy job: stable releases only, secret-gated
     assert "deploy-cloudflare-worker" in jobs
@@ -260,6 +266,22 @@ def test_release_images_workflow_multiarch_oci_and_prerelease_guard() -> None:
     assert cf_deploy_step["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
     assert cf_deploy_step["env"]["CLOUDFLARE_ACCOUNT_ID"] == "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}"
     cf_run = str(cf_deploy_step["run"])
+    tool_dir = "deploy/cloudflare/wrangler"
+    install = next(step for step in cf_job["steps"] if step.get("working-directory") == tool_dir)
+    assert "npm ci --ignore-scripts" in install["run"]
+    assert cf_job["steps"].index(install) < cf_job["steps"].index(cf_deploy_step)
+    for step in cf_job["steps"]:
+        if step is not cf_deploy_step:
+            assert "CLOUDFLARE_API_TOKEN" not in (step.get("env") or {})
+    assert f"{tool_dir}/node_modules/.bin/wrangler deploy" in cf_run
+    assert not re.search(r"\b(?:npm|npx)\b", cf_run)
+    lock = json.loads((REPO_ROOT / tool_dir / "package-lock.json").read_text())
+    packages = lock["packages"]
+    assert packages["node_modules/wrangler"]["version"] == packages[""]["dependencies"]["wrangler"]
+    assert all(
+        package["integrity"].startswith("sha512-")
+        for path, package in packages.items() if path
+    )
     assert "--keep-vars" in cf_run
     assert '"worker-entry.js"' in cf_run
     assert '"single-page-application"' in cf_run
@@ -626,6 +648,17 @@ def test_makefile_isolated_test_db_and_bake_targets() -> None:
     assert "TEST_DATABASE_URL" in cb_text
 
 
+@requires_repo_checkout
+def test_ci_audits_worker_deploy_dependencies() -> None:
+    jobs = _load_yaml(REPO_ROOT / ".github/workflows/ci.yml")["jobs"]
+    assert any(
+        step.get("working-directory") == "deploy/cloudflare/wrangler"
+        and "npm audit --audit-level=high" in step.get("run", "")
+        and not step.get("continue-on-error")
+        for step in jobs["web"]["steps"]
+    )
+
+
 def test_conftest_isolated_test_database_url_resolution() -> None:
     # 1. Explicit TEST_DATABASE_URL takes precedence over dev DATABASE_URL
     assert (
@@ -668,4 +701,4 @@ def test_postgis_integration_engine_isolated_and_synced(postgis_engine: Engine) 
     assert get_settings().database_url == os.environ["DATABASE_URL"]
     expected_test_url = os.environ.get("TEST_DATABASE_URL")
     if expected_test_url:
-        assert expected_test_url.rsplit("/", 1)[-1] == fixture_db
+        assert make_url(expected_test_url).database == fixture_db

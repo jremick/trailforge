@@ -95,3 +95,7 @@ jobs:
 
       - name: Audit web dependencies for high/critical CVEs
         run: npm audit --audit-level=high
+
+      - name: Audit locked Worker deployment dependencies for high/critical CVEs
+        working-directory: deploy/cloudflare/wrangler
+        run: npm audit --audit-level=high --ignore-scripts

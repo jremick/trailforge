@@ -20,7 +20,7 @@ from trailforge.api.middleware import (
     SelectiveGZipMiddleware,
 )
 from trailforge.api.packs import _PACK_BUILD_LOCKS, _get_region_build_lock
-from trailforge.auth.oauth import OAuthError, validate_resource_indicator
+from trailforge.auth.oauth import OAuthError, validate_redirect_uri, validate_resource_indicator
 from trailforge.config import Settings
 from trailforge.db.models import TrackSegmentGrade
 from trailforge.feeds.base import _assert_safe_feed_url
@@ -74,6 +74,20 @@ def test_validate_resource_indicator_enforces_canonical_mcp_uris() -> None:
         assert exc_info.value.error == "invalid_target"
 
 
+def test_oauth_uri_parser_errors_use_domain_errors() -> None:
+    for validate, error in (
+        (validate_redirect_uri, "invalid_redirect_uri"),
+        (validate_resource_indicator, "invalid_target"),
+    ):
+        with (
+            patch("trailforge.auth.oauth.urlsplit", side_effect=ValueError("parser failure")),
+            pytest.raises(OAuthError) as caught,
+        ):
+            validate("https://client.example.test")
+        assert caught.value.error == error
+        assert caught.value.status_code == 400
+
+
 def test_cookie_csrf_referer_fallback_and_prod_fail_closed() -> None:
     """SEC-M5: CookieCSRFMiddleware allows matching Referer and fails closed in production."""
     prod_cfg = Settings(
@@ -112,7 +126,8 @@ def test_cookie_csrf_referer_fallback_and_prod_fail_closed() -> None:
         assert r_ref_bad.status_code == 403
 
 
-def test_path_aware_cors_non_credentialed_for_oauth_endpoints() -> None:
+@pytest.mark.parametrize("endpoint", ["token", "register", "revoke"])
+def test_path_aware_cors_non_credentialed_for_oauth_endpoints(endpoint: str) -> None:
     """SEC-M7: /api/oauth/{token,register,revoke} use non-credentialed CORS."""
     app = FastAPI()
     app.add_middleware(
@@ -130,13 +145,15 @@ def test_path_aware_cors_non_credentialed_for_oauth_endpoints() -> None:
 
     with TestClient(app) as client:
         r_oauth = client.options(
-            "/api/oauth/token",
+            f"/api/oauth/{endpoint}",
             headers={
                 "Origin": "https://claude.ai",
                 "Access-Control-Request-Method": "POST",
             },
         )
         assert r_oauth.status_code == 204
+        assert r_oauth.content == b""
+        assert "content-length" not in r_oauth.headers
         assert r_oauth.headers.get("access-control-allow-origin") == "https://claude.ai"
         assert r_oauth.headers.get("access-control-allow-credentials") is None
 

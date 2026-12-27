@@ -621,12 +621,6 @@ class POI(Base):
             postgresql_ops={"name": "gin_trgm_ops"},
         ),
         Index("ix_pois_nearest_segment_id", "nearest_segment_id"),
-        Index(
-            "ix_pois_name_trgm",
-            "name",
-            postgresql_using="gin",
-            postgresql_ops={"name": "gin_trgm_ops"},
-        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)

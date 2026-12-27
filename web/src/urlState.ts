@@ -20,6 +20,7 @@ export interface ParsedAppUrlState extends AppUrlState {
 }
 
 export const MAX_ROUTE_URL_TRACKS = 30;
+export const URL_COORDINATE_DECIMALS = 4;
 
 const TRACK_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,120}$/;
 
@@ -168,8 +169,8 @@ export function buildAppUrlSearch(
     typeof state.lon === "number" &&
     Number.isFinite(state.lon)
   ) {
-    next.set("lat", state.lat.toFixed(4));
-    next.set("lon", state.lon.toFixed(4));
+    next.set("lat", state.lat.toFixed(URL_COORDINATE_DECIMALS));
+    next.set("lon", state.lon.toFixed(URL_COORDINATE_DECIMALS));
     if (typeof state.zoom === "number" && Number.isFinite(state.zoom)) {
       next.set("z", state.zoom.toFixed(2));
     }

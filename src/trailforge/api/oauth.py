@@ -9,6 +9,7 @@ Exports three routers ready to include in ``trailforge.api.main``:
 
 from __future__ import annotations
 
+import re
 import secrets
 import uuid
 from datetime import UTC, datetime
@@ -183,6 +184,13 @@ def _session_binding_for_user(user: User) -> str:
 
 def _anon_login_binding(login_nonce: str) -> str:
     return f"anon:{login_nonce}"
+
+
+def _read_login_nonce(request: Request) -> str | None:
+    nonce = request.cookies.get(_OAUTH_LOGIN_NONCE_COOKIE, "")
+    # 24 bytes encode as 32 complete base64url characters with no padding.
+    match = re.fullmatch(r"[A-Za-z0-9_-]{32}", nonce)
+    return match[0] if match else None
 
 
 def _set_login_nonce_cookie(response: Response, nonce: str, cfg: Settings) -> None:
@@ -442,12 +450,8 @@ def oauth_authorize_get(
 
     user = resolve_session_cookie_or_bearer_user(request, db, settings=cfg)
     if user is None:
-        existing_nonce = (request.cookies.get(_OAUTH_LOGIN_NONCE_COOKIE) or "").strip()
-        login_nonce = (
-            existing_nonce
-            if 16 <= len(existing_nonce) <= 128 and existing_nonce.isascii()
-            else secrets.token_urlsafe(24)
-        )
+        # Keep parallel forms valid and renew the cookie for each fresh CSRF token.
+        login_nonce = _read_login_nonce(request) or secrets.token_urlsafe(24)
         csrf_token = create_oauth_csrf_nonce(
             session_binding=_anon_login_binding(login_nonce),
             action="login",
@@ -522,7 +526,7 @@ async def oauth_authorize_post(
     csrf_token = form.get("csrf_token")
 
     if action == "login":
-        login_nonce = (request.cookies.get(_OAUTH_LOGIN_NONCE_COOKIE) or "").strip()
+        login_nonce = _read_login_nonce(request)
         if not login_nonce or not verify_oauth_csrf_nonce(
             csrf_token,
             session_binding=_anon_login_binding(login_nonce),

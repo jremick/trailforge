@@ -4,6 +4,11 @@ Thank you for contributing to **TrailForge**! TrailForge is an open-source, self
 
 ---
 
+## Security and privacy
+
+Please [report security or privacy issues privately](SECURITY.md). Keep real GPS
+coordinates, personal routes and credentials out of public examples and fixtures.
+
 ## Development Environment
 
 TrailForge targets **Python 3.12+**, **PostgreSQL 16 + PostGIS 3.4**, **GDAL / Tippecanoe / rio-rgbify**, and a **TypeScript + Vite + MapLibre GL JS 5** PWA frontend (`web/`).

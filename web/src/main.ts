@@ -3868,7 +3868,7 @@ class TrailForgeApp {
         this.urlView = null;
       }
     } else if (!this.privateMapFocus && !this.urlView && (this.urlTrackId || this.urlRegionId) && this.map) {
-      this.urlView = this.map.getView();
+      this.urlView = this.map.getViewForUrl();
     }
 
     const nextSearch = buildAppUrlSearch(

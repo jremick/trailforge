@@ -483,7 +483,10 @@ def validate_redirect_uri(uri: str) -> str:
             "redirect_uri must not contain wildcards, backslashes, or fragments",
         )
 
-    parsed = urlsplit(uri)
+    try:
+        parsed = urlsplit(uri)
+    except ValueError as exc:
+        raise OAuthError("invalid_redirect_uri", "Invalid redirect_uri") from exc
     scheme = parsed.scheme.lower()
     if scheme not in ("https", "http"):
         raise OAuthError(
@@ -537,7 +540,11 @@ def validate_resource_indicator(
         raise OAuthError("invalid_target", "resource parameter exceeds maximum length")
     if "#" in cleaned or any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in cleaned):
         raise OAuthError("invalid_target", "resource parameter contains invalid characters")
-    parsed = urlsplit(cleaned)
+    try:
+        parsed = urlsplit(cleaned)
+        _ = parsed.port
+    except ValueError as exc:
+        raise OAuthError("invalid_target", "Invalid resource URI") from exc
     if parsed.scheme.lower() not in ("https", "http") or not parsed.hostname or parsed.fragment:
         raise OAuthError(
             "invalid_target",
@@ -934,22 +941,23 @@ def verify_oauth_csrf_nonce(
     settings: Settings | None = None,
 ) -> bool:
     """Verify an HMAC-signed OAuth CSRF nonce and its exact session + parameter binding."""
-    if not token or "." not in token:
+    # The issuer uses unpadded base64url and a 32-byte HMAC. Validate before
+    # encoding the signed input so malformed text is an ordinary rejection.
+    # The signed body holds only two fixed-size digests/identifiers and two timestamps.
+    if not token or len(token) > 512 or not token.isascii():
         return False
-    parts = token.split(".")
-    if len(parts) != 2:
+    encoded, _, sig_b64 = token.partition(".")
+    if not encoded or len(sig_b64) != 43:
         return False
-    encoded, sig_b64 = parts
     cfg = settings or get_settings()
     expected_sig = hmac.new(
         cfg.auth_secret_key.encode("utf-8"),
         _CSRF_DOMAIN_SEP + b"." + encoded.encode("ascii"),
         hashlib.sha256,
     ).digest()
+    if not hmac.compare_digest(sig_b64, _b64url_encode(expected_sig)):
+        return False
     try:
-        actual_sig = _b64url_decode(sig_b64)
-        if not hmac.compare_digest(actual_sig, expected_sig):
-            return False
         body = json.loads(_b64url_decode(encoded).decode("utf-8"))
     except Exception:
         return False
@@ -1580,14 +1588,12 @@ def list_user_oauth_grants(
         entry = grouped.get(client.client_id)
         row_scopes = normalize_scopes(token_row.scope)
         created_utc = as_utc(token_row.created_at)
-        last_used_utc = as_utc(client.last_used_at) if client.last_used_at is not None else None
         if entry is None:
             grouped[client.client_id] = {
                 "client_id": client.client_id,
                 "client_name": client.client_name,
                 "scopes": set(row_scopes),
                 "granted_at": created_utc,
-                "last_used_at": last_used_utc,
                 "active_token_count": 1,
             }
         else:
@@ -1604,7 +1610,8 @@ def list_user_oauth_grants(
                 "client_name": entry["client_name"],
                 "scopes": [s for s in ALL_SCOPES if s in entry["scopes"]],
                 "granted_at": entry["granted_at"],
-                "last_used_at": entry["last_used_at"],
+                # Client.last_used_at is shared by every account using this registration.
+                "last_used_at": None,
                 "active_token_count": entry["active_token_count"],
             }
         )

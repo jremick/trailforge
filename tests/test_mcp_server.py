@@ -257,6 +257,8 @@ def test_mcp_protocol_endpoints_auth_modes_kill_switch_and_cors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("TRAILFORGE_PUBLIC_BASE_URL", "https://trails.example.com")
+    monkeypatch.setenv("TILES_PUBLIC_BASE_URL", "")
+    monkeypatch.setenv("TRAILFORGE_MCP_CSP_TILE_DOMAINS", "")
     get_settings.cache_clear()
     app = _build_test_mcp_app()
 
@@ -270,14 +272,26 @@ def test_mcp_protocol_endpoints_auth_modes_kill_switch_and_cors(
         assert "access-control-allow-credentials" not in opt.headers
 
         for bad_origin in (
-            "javascript:alert(1)",
-            "https://evil.example.com/path",
-            "https://user:pass@evil.example.com",
+            "ftp://client.example.test",
+            "https://user@client.example.test",
+            "https://client.example.test/path",
+            "https://client.example.test:not-a-port",
             "not-a-url",
         ):
             bad_opt = client.options("/mcp", headers={"Origin": bad_origin})
-            assert bad_opt.status_code == 204
-            assert bad_opt.headers["access-control-allow-origin"] == "*"
+            assert bad_opt.status_code == 400
+            assert "access-control-allow-origin" not in bad_opt.headers
+
+        for origin_headers in ({}, {"Origin": "null"}):
+            native_opt = client.options("/mcp", headers=origin_headers)
+            assert native_opt.status_code == 204
+            assert native_opt.headers["access-control-allow-origin"] == "*"
+            assert "access-control-allow-credentials" not in native_opt.headers
+
+        loopback_origin = "http://[::1]:5173"
+        loopback_opt = client.options("/mcp", headers={"Origin": loopback_origin})
+        assert loopback_opt.status_code == 204
+        assert loopback_opt.headers["access-control-allow-origin"] == loopback_origin
 
         # Spoofed Host / X-Forwarded-Host must never inject quotes or paths into WWW-Authenticate
         monkeypatch.delenv("TRAILFORGE_PUBLIC_BASE_URL", raising=False)
@@ -368,7 +382,9 @@ def test_mcp_protocol_endpoints_auth_modes_kill_switch_and_cors(
         rc = res_read.json()["result"]["contents"][0]
         assert rc["mimeType"] == MCP_APP_MIME_TYPE
         assert rc["_meta"]["ui"]["prefersBorder"] is False
-        assert "https://trails.example.com" in rc["_meta"]["ui"]["csp"]["connectDomains"]
+        csp = rc["_meta"]["ui"]["csp"]
+        assert csp["connectDomains"] == ["https://trails.example.com"]
+        assert csp["resourceDomains"] == ["https://trails.example.com"]
 
         # SC-7: Anonymous request to /mcp/auth returns 401 + RFC 9728 WWW-Authenticate
         auth_401 = _mcp_rpc(client, "tools/list", path="/mcp/auth", req_id=4)

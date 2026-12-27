@@ -12,6 +12,7 @@ __pycache__
 .env.*
 !.env.example
 web/node_modules/
+deploy/cloudflare/wrangler/node_modules/
 web/dist/
 web/dist-mcp/
 web/.vite/

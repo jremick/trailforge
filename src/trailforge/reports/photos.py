@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import io
 import os
 import re
+import stat
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import BinaryIO, Final
 
 from PIL import Image, ImageOps, PngImagePlugin, UnidentifiedImageError
 
@@ -21,9 +25,7 @@ MAX_STORED_PHOTO_DIMENSION: Final[int] = 2048
 MAX_PHOTO_PIXELS: Final[int] = MAX_PHOTO_DIMENSION * MAX_PHOTO_DIMENSION
 DEFAULT_UPLOADS_DIR: Final[str] = "/tmp/trailforge_uploads"
 
-_SAFE_FILENAME_RE: Final[re.Pattern[str]] = re.compile(
-    r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}\.(jpg|jpeg|png|webp)$"
-)
+_PHOTO_NAME: Final[re.Pattern[str]] = re.compile(r"([0-9a-f]{32})\.([a-z]{3,4})")
 
 _EXT_TO_MEDIA_TYPE: Final[dict[str, str]] = {
     "jpg": "image/jpeg",
@@ -373,36 +375,53 @@ def save_report_photo(
     )
 
 
+@contextmanager
+def open_report_photo(
+    filename: str,
+    *,
+    uploads_dir: Path | str | None = None,
+) -> Iterator[tuple[BinaryIO, Path, str]]:
+    """Validate and open a single regular photo relative to the uploads directory."""
+    # Only objects in the namespace used by save_sanitized_report_photo are public.
+    match = _PHOTO_NAME.fullmatch(filename)
+    if match is None:
+        raise PhotoPathTraversalError("Invalid photo filename")
+
+    identifier = uuid.UUID(hex=match.group(1))
+    extension = next((ext for ext in _EXT_TO_MEDIA_TYPE if ext == match.group(2)), None)
+    if extension is None:
+        raise PhotoPathTraversalError("Invalid photo format")
+    media_type = _EXT_TO_MEDIA_TYPE[extension]
+    base = get_uploads_dir(uploads_dir).resolve()
+    name = f"{identifier.hex}.{extension}"
+    try:
+        directory = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise PhotoPathTraversalError("Symlink photo paths are forbidden") from exc
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            raise PhotoNotFoundError("Photo not found") from exc
+        raise
+
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_PHOTO_BYTES:
+            raise PhotoNotFoundError("Photo not found")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            yield stream, base / name, media_type
+    finally:
+        os.close(fd)
+
+
 def resolve_photo_path(
     filename: str,
     *,
     uploads_dir: Path | str | None = None,
 ) -> tuple[Path, str]:
-    """Resolve and strictly confine a photo filename inside the uploads directory."""
-    if not filename or "\x00" in filename:
-        raise PhotoPathTraversalError("Invalid photo filename")
-
-    if "/" in filename or "\\" in filename or ".." in filename or ":" in filename:
-        raise PhotoPathTraversalError("Invalid photo filename")
-
-    match = _SAFE_FILENAME_RE.match(filename)
-    if match is None:
-        raise PhotoPathTraversalError("Invalid photo filename")
-
-    ext = match.group(1).lower()
-    media_type = _EXT_TO_MEDIA_TYPE[ext]
-
-    base_dir = get_uploads_dir(uploads_dir)
-    resolved_base = base_dir.resolve()
-    raw_candidate = resolved_base / filename
-    if raw_candidate.is_symlink():
-        raise PhotoPathTraversalError("Symlink photo paths are forbidden")
-
-    candidate = raw_candidate.resolve()
-    if not candidate.is_relative_to(resolved_base):
-        raise PhotoPathTraversalError("Photo path escapes uploads directory")
-
-    if not candidate.is_file():
-        raise PhotoNotFoundError(f"Photo not found: {filename}")
-
-    return candidate, media_type
+    """Return path metadata. Readers should use open_report_photo to retain the handle."""
+    with open_report_photo(filename, uploads_dir=uploads_dir) as (_, path, media_type):
+        return path, media_type

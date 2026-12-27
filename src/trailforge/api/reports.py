@@ -10,7 +10,6 @@ from typing import Annotated, Any, Literal
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse
 from geoalchemy2.shape import from_shape
 from pydantic import (
     AliasChoices,
@@ -55,7 +54,7 @@ from trailforge.reports.photos import (
     PhotoNotFoundError,
     PhotoPathTraversalError,
     PhotoValidationError,
-    resolve_photo_path,
+    open_report_photo,
     sanitize_photo_bytes,
     save_sanitized_report_photo,
 )
@@ -324,32 +323,29 @@ def get_report_photo(
     filename: str,
     db: Session = Depends(get_db),
 ) -> Response:
-    """Serve a validated, non-hidden report photo attachment via streaming FileResponse."""
+    """Read the same bounded photo handle that passed validation."""
     try:
-        photo_path, media_type = resolve_photo_path(filename)
+        with open_report_photo(filename) as (stream, photo_path, media_type):
+            expected_url = f"/api/reports/photos/{photo_path.name}"
+            report_statuses = db.execute(
+                select(ConditionReport.status).where(ConditionReport.photo_url == expected_url)
+            ).scalars().all()
+            if report_statuses and all(st == "hidden" for st in report_statuses):
+                raise PhotoNotFoundError("Photo not found")
+            data = stream.read(MAX_PHOTO_BYTES + 1)
+            if len(data) > MAX_PHOTO_BYTES:
+                raise PhotoNotFoundError("Photo not found")
     except PhotoPathTraversalError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc),
         ) from exc
     except PhotoNotFoundError as exc:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc),
         ) from exc
 
-    expected_url = f"/api/reports/photos/{photo_path.name}"
-    report_statuses = db.execute(
-        select(ConditionReport.status).where(ConditionReport.photo_url == expected_url)
-    ).scalars().all()
-    if report_statuses and all(st == "hidden" for st in report_statuses):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Photo not found",
-        )
-
-    return FileResponse(
-        path=photo_path,
+    return Response(
+        content=data,
         media_type=media_type,
         headers={
             "X-Content-Type-Options": "nosniff",
