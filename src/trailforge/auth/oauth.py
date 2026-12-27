@@ -886,13 +886,6 @@ def _b64url_decode(part: str) -> bytes:
     return base64.urlsafe_b64decode(part + padding)
 
 
-def _csrf_signature(encoded: str, cfg: Settings) -> str:
-    """Sign the encoded nonce using the same domain and wire format in both directions."""
-    mac = hmac.new(cfg.auth_secret_key.encode("utf-8"), _CSRF_DOMAIN_SEP + b".", hashlib.sha256)
-    mac.update(encoded.encode("ascii"))
-    return _b64url_encode(mac.digest())
-
-
 def create_oauth_csrf_nonce(
     *,
     session_binding: str,
@@ -926,7 +919,12 @@ def create_oauth_csrf_nonce(
     }
     body_bytes = json.dumps(body, separators=(",", ":"), sort_keys=True).encode("utf-8")
     encoded = _b64url_encode(body_bytes)
-    return f"{encoded}.{_csrf_signature(encoded, cfg)}"
+    sig = hmac.new(
+        cfg.auth_secret_key.encode("utf-8"),
+        _CSRF_DOMAIN_SEP + b"." + encoded.encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    return f"{encoded}.{_b64url_encode(sig)}"
 
 
 def verify_oauth_csrf_nonce(
@@ -952,7 +950,12 @@ def verify_oauth_csrf_nonce(
     if not encoded or len(sig_b64) != 43:
         return False
     cfg = settings or get_settings()
-    if not hmac.compare_digest(sig_b64, _csrf_signature(encoded, cfg)):
+    expected_sig = hmac.new(
+        cfg.auth_secret_key.encode("utf-8"),
+        _CSRF_DOMAIN_SEP + b"." + encoded.encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    if not hmac.compare_digest(sig_b64, _b64url_encode(expected_sig)):
         return False
     try:
         body = json.loads(_b64url_decode(encoded).decode("utf-8"))

@@ -437,7 +437,7 @@ def test_csrf_nonce_rejects_malformed_encoding(monkeypatch: pytest.MonkeyPatch) 
     def unexpected_signing(*_args: object) -> str:
         pytest.fail("Malformed nonces must be rejected before computing a MAC")
 
-    monkeypatch.setattr("trailforge.auth.oauth._csrf_signature", unexpected_signing)
+    monkeypatch.setattr("trailforge.auth.oauth.hmac.new", unexpected_signing)
     oversized = "a" * 469 + "." + signature
     assert len(oversized) == 513
     for malformed in (f"é.{signature}", nonce + "=", nonce + ".", nonce + " ", oversized):
