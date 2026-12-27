@@ -421,6 +421,22 @@ def test_pkce_s256_validation_and_verification() -> None:
         validate_code_challenge("", "S256")
 
 
+def test_csrf_nonce_rejects_malformed_encoding() -> None:
+    binding = {
+        "session_binding": "user:123:tv:1",
+        "action": "consent",
+        "client_id": "tf_cli_abc",
+        "redirect_uri": "https://claude.ai/cb",
+        "code_challenge": "a" * 43,
+        "state": "xyz",
+        "scope": "trailforge:read",
+    }
+    nonce = create_oauth_csrf_nonce(**binding)
+    _, signature = nonce.split(".")
+    for malformed in (f"é.{signature}", nonce + "=", nonce + ".", nonce + " "):
+        assert not verify_oauth_csrf_nonce(malformed, **binding)
+
+
 def test_csrf_nonce_binding_and_tamper_detection() -> None:
     nonce = create_oauth_csrf_nonce(
         session_binding="user:123:tv:1",

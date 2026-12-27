@@ -455,6 +455,7 @@ def test_cross_origin_mcp_cors_cookie_csrf_and_real_built_explorer_html() -> Non
         cors_origins="http://localhost:5173",
         public_base_url="https://trails.example.com",
         tiles_public_base_url="https://tiles.example.com",
+        mcp_csp_tile_domains="",
         rate_limit_enabled=False,
     )
     app = _make_offline_app(settings=cfg)
@@ -536,8 +537,9 @@ def test_cross_origin_mcp_cors_cookie_csrf_and_real_built_explorer_html() -> Non
         assert "OpenStreetMap" in html
         meta_ui = item["_meta"]["ui"]
         assert meta_ui["prefersBorder"] is False
-        assert "https://tiles.example.com" in meta_ui["csp"]["connectDomains"]
-        assert "https://trails.example.com" in meta_ui["csp"]["connectDomains"]
+        expected_origins = ["https://tiles.example.com", "https://trails.example.com"]
+        assert meta_ui["csp"]["connectDomains"] == expected_origins
+        assert meta_ui["csp"]["resourceDomains"] == expected_origins
 
 
 # -----------------------------------------------------------------------------

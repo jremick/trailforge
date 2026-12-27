@@ -941,22 +941,21 @@ def verify_oauth_csrf_nonce(
     settings: Settings | None = None,
 ) -> bool:
     """Verify an HMAC-signed OAuth CSRF nonce and its exact session + parameter binding."""
-    if not token or "." not in token:
+    # The issuer uses unpadded base64url and a 32-byte HMAC. Validate before
+    # encoding the signed input so malformed text is an ordinary rejection.
+    match = re.fullmatch(r"([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})", token or "")
+    if not match:
         return False
-    parts = token.split(".")
-    if len(parts) != 2:
-        return False
-    encoded, sig_b64 = parts
+    encoded, sig_b64 = match.groups()
     cfg = settings or get_settings()
     expected_sig = hmac.new(
         cfg.auth_secret_key.encode("utf-8"),
         _CSRF_DOMAIN_SEP + b"." + encoded.encode("ascii"),
         hashlib.sha256,
     ).digest()
+    if not hmac.compare_digest(sig_b64, _b64url_encode(expected_sig)):
+        return False
     try:
-        actual_sig = _b64url_decode(sig_b64)
-        if not hmac.compare_digest(actual_sig, expected_sig):
-            return False
         body = json.loads(_b64url_decode(encoded).decode("utf-8"))
     except Exception:
         return False

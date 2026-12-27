@@ -257,6 +257,8 @@ def test_mcp_protocol_endpoints_auth_modes_kill_switch_and_cors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("TRAILFORGE_PUBLIC_BASE_URL", "https://trails.example.com")
+    monkeypatch.setenv("TILES_PUBLIC_BASE_URL", "")
+    monkeypatch.setenv("TRAILFORGE_MCP_CSP_TILE_DOMAINS", "")
     get_settings.cache_clear()
     app = _build_test_mcp_app()
 
@@ -380,7 +382,9 @@ def test_mcp_protocol_endpoints_auth_modes_kill_switch_and_cors(
         rc = res_read.json()["result"]["contents"][0]
         assert rc["mimeType"] == MCP_APP_MIME_TYPE
         assert rc["_meta"]["ui"]["prefersBorder"] is False
-        assert "https://trails.example.com" in rc["_meta"]["ui"]["csp"]["connectDomains"]
+        csp = rc["_meta"]["ui"]["csp"]
+        assert csp["connectDomains"] == ["https://trails.example.com"]
+        assert csp["resourceDomains"] == ["https://trails.example.com"]
 
         # SC-7: Anonymous request to /mcp/auth returns 401 + RFC 9728 WWW-Authenticate
         auth_401 = _mcp_rpc(client, "tools/list", path="/mcp/auth", req_id=4)
