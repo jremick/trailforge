@@ -1331,6 +1331,16 @@ class UsageAndRateLimitMiddleware:
 
             window_s = _MINUTE_WINDOW_S
             if is_mcp_route:
+                # Only the matched origin secret above authenticates this Worker header.
+                # Railway's peer and forwarding chain can change between requests.
+                if cfg.mcp_worker_client_ip and expected_origin_secret:
+                    visitor = _validate_proxy_ip(headers.get("x-trailforge-client-ip"))
+                    if not visitor or "%" in visitor:
+                        await JSONResponse(
+                            {"detail": "Missing or invalid MCP client address"}, status_code=403
+                        )(scope, receive, send)
+                        return
+                    client_ip = visitor
                 bucket_name = "mcp"
                 limit = cfg.rate_limit_mcp_per_min
             elif method == "POST" and normalized_path == OAUTH_DCR_PATH:

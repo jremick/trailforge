@@ -82,7 +82,7 @@ _SERVER_INSTRUCTIONS: Final[str] = (
 )
 
 
-def create_mcp_server() -> Server:
+def create_mcp_server(*, max_concurrent_tools: int = 3) -> Server:
     """Create and configure the low-level TrailForge MCP ``Server``."""
     server = Server(
         name="trailforge",
@@ -94,12 +94,25 @@ def create_mcp_server() -> Server:
     async def _handle_list_tools() -> list[types.Tool]:
         return list_mcp_tools()
 
+    # Both HTTP routes share this server. Keep capacity for the map and OAuth.
+    slots = anyio.CapacityLimiter(max_concurrent_tools)
+
     @server.call_tool(validate_input=True)
     async def _handle_call_tool(
         name: str, arguments: dict[str, Any] | None
     ) -> types.CallToolResult:
-        # Run synchronous PostGIS / Pillow work on worker thread so event loop stays responsive
-        return await anyio.to_thread.run_sync(call_mcp_tool, name, arguments or {})
+        try:
+            slots.acquire_nowait()
+        except anyio.WouldBlock:
+            logger.warning("mcp_tool_capacity_reached")
+            return types.CallToolResult(
+                isError=True,
+                content=[types.TextContent(type="text", text="TrailForge is busy. Retry shortly.")],
+            )
+        try:
+            return await anyio.to_thread.run_sync(call_mcp_tool, name, arguments or {})
+        finally:
+            slots.release()
 
     @server.list_resources()
     async def _handle_list_resources() -> list[types.Resource]:
@@ -329,7 +342,10 @@ class TrailForgeMcpAsgiApp:
 
                 auth_ctx = await anyio.to_thread.run_sync(_resolve_auth_sync)
 
-            if not auth_ctx.is_authenticated:
+            # A first-party session has full account privileges, not a delegated grant.
+            if not auth_ctx.is_authenticated or (
+                auth_mode == "oauth_required" and auth_ctx.auth_method not in {"oauth", "pat"}
+            ):
                 await _send_json_response(
                     send,
                     401,
@@ -408,7 +424,9 @@ def create_mcp_asgi_apps(
     json_response: bool = True,
 ) -> McpAsgiApps:
     """Create the stateless Streamable HTTP ASGI apps for `/mcp` and `/mcp/auth`."""
-    server = create_mcp_server()
+    server = create_mcp_server(
+        max_concurrent_tools=(settings or get_mcp_settings()).mcp_max_concurrent_tools
+    )
     session_manager = StreamableHTTPSessionManager(
         app=server,
         event_store=None,

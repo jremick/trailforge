@@ -330,3 +330,26 @@ curl -fsS -X POST https://trails.example.com/mcp \
   - **OpenStreetMap contributors** (`ODbL` — Open Database License)
   - **Geoscience Australia (GA), Digital Earth Australia (DEA), DCCEEW CAPAD 2025, and Australian State & Territory mapping and emergency agencies** (DEECA/Vicmap, NSW Spatial Services, RFS/NPWS, VicEmergency, ACT ESA, QLD, WA, SA, NT under **`CC BY 4.0`**; Tasmania / The LIST under **`CC BY 3.0 AU`**)
   - **Open-Meteo** weather & rainfall data (**`CC BY 4.0`**)
+
+## Restricting a hosted MCP service
+
+Set `TRAILFORGE_MCP_AUTH_MODE=oauth_required` to require a scoped OAuth access token or PAT
+on both MCP paths. First-party session credentials cannot be used as MCP bearer tokens in
+this mode. Leave discovery and the OAuth sign-in pages public. Use the protected
+`/mcp/auth` URL for OAuth clients and start with `trailforge:read`.
+
+When using the bundled Cloudflare Worker, deploy it first with the shared origin secret
+and the `MCP_RATE_LIMIT` binding in the release workflow. The Worker replaces the incoming
+`X-TrailForge-Client-IP` header using Cloudflare's visitor address. Only after checking
+the Worker deployment, set `TRAILFORGE_MCP_WORKER_CLIENT_IP=true` on the API. Use this
+option only if every proxy holding the origin secret strips and replaces that header.
+An invalid or absent address from the authenticated proxy then returns 403. Disable this
+setting before rolling back to an older proxy.
+
+The Worker limits bursts to approximately 20 requests per address per 10 seconds per
+Cloudflare location. The API shares a sliding window of 60 requests per address per minute
+across both MCP paths by default. The API caps concurrent tool executions at three per
+process (`TRAILFORGE_MCP_MAX_CONCURRENT_TOOLS`). Excess calls receive a retryable MCP
+tool error and log `mcp_tool_capacity_reached`. Discovery and protocol pings require no
+tool slots. API counters and slots are local to each process. Reassess the total budget
+before scaling out.

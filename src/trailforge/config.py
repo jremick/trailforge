@@ -423,6 +423,20 @@ class Settings(BaseSettings):
             "and OAuth 2.1 discovery metadata."
         ),
     )
+    mcp_worker_client_ip: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("TRAILFORGE_MCP_WORKER_CLIENT_IP", "mcp_worker_client_ip"),
+        description="Require the authenticated TrailForge Worker to supply the MCP client IP.",
+    )
+    mcp_max_concurrent_tools: int = Field(
+        default=3,
+        ge=1,
+        le=32,
+        validation_alias=AliasChoices(
+            "TRAILFORGE_MCP_MAX_CONCURRENT_TOOLS", "mcp_max_concurrent_tools"
+        ),
+        description="Concurrent tools/call executions per MCP server, across both HTTP routes.",
+    )
     rate_limit_mcp_per_min: int = Field(
         default=60,
         ge=1,

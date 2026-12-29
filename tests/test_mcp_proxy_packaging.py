@@ -259,6 +259,7 @@ const mcpReq = new Request("https://trails.example.com/mcp", {{
     "Last-Event-ID": "evt-7",
     "CF-Connecting-IP": "198.51.100.77",
     "X-TrailForge-Origin-Secret": "spoofed-secret",
+    "X-TrailForge-Client-IP": "192.0.2.44",
   }},
   body: JSON.stringify({{ jsonrpc: "2.0", id: 1, method: "initialize" }}),
 }});
@@ -283,6 +284,7 @@ assert.equal(fwdHeaders.get("last-event-id"), "evt-7");
 assert.equal(fwdHeaders.get("accept"), "application/json, text/event-stream");
 assert.equal(fwdHeaders.get("authorization"), "Bearer example-pat-placeholder");
 assert.equal(fwdHeaders.get("x-trailforge-origin-secret"), env.ORIGIN_SHARED_SECRET);
+assert.equal(fwdHeaders.get("x-trailforge-client-ip"), "198.51.100.77");
 assert.equal(fwdHeaders.get("x-forwarded-host"), "trails.example.com");
 assert.equal(fwdHeaders.get("x-forwarded-proto"), "https");
 
@@ -349,6 +351,44 @@ const notFoundRes = await workerOnRequest({{
   env,
 }});
 assert.equal(notFoundRes.status, 404);
+
+const allowed = await workerOnRequest({{
+  request: new Request("https://trails.example.com/mcp/auth", {{
+    method: "POST", headers: {{"CF-Connecting-IP": "198.51.100.77"}}
+  }}),
+  env: {{...env, MCP_RATE_LIMIT: {{limit: async () => ({{success:true}})}}}},
+}});
+assert.equal(allowed.status, 401);
+assert.equal(captured.at(-1).headers.get("x-trailforge-client-ip"), "198.51.100.77");
+const beforeLimit = captured.length;
+const limited = {{...env, MCP_RATE_LIMIT: {{limit: async ({{key}}) => {{
+  assert.equal(key, "198.51.100.77");
+  return {{success:false}};
+}}}}}};
+for (const path of ["/mcp", "/mcp/", "/mcp/auth", "/mcp/auth/"]) {{
+  const res = await workerOnRequest({{
+    request: new Request("https://trails.example.com" + path, {{
+      method: "POST", headers: {{"CF-Connecting-IP":"198.51.100.77"}}
+    }}), env: limited,
+  }});
+  assert.equal(res.status, 429);
+  assert.equal(res.headers.get("retry-after"), "10");
+}}
+assert.equal(captured.length, beforeLimit);
+await workerOnRequest({{
+  request: new Request("https://trails.example.com/mcp", {{
+    method: "OPTIONS", headers: {{"X-TrailForge-Client-IP":"192.0.2.55"}}
+  }}), env: limited,
+}});
+assert.equal(captured.length, beforeLimit + 1);
+assert.equal(captured.at(-1).headers.has("x-trailforge-client-ip"), false);
+const health = await workerOnRequest({{
+  request: new Request("https://trails.example.com/api/health", {{
+    headers: {{"X-TrailForge-Client-IP":"192.0.2.55","CF-Connecting-IP":"198.51.100.77"}}
+  }}), env: limited,
+}});
+assert.equal(health.status, 200);
+assert.equal(captured.at(-1).headers.has("x-trailforge-client-ip"), false);
 """
 
     run = subprocess.run(

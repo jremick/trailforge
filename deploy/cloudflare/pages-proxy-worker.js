@@ -41,6 +41,7 @@ const HOP_BY_HOP_REQUEST_HEADERS = new Set([
   "upgrade",
   "host",
   "x-trailforge-origin-secret",
+  "x-trailforge-client-ip",
 ]);
 
 const HOP_BY_HOP_RESPONSE_HEADERS = new Set([
@@ -200,6 +201,10 @@ function buildUpstreamHeaders(request, incomingUrl, env) {
     typeof env?.ORIGIN_SHARED_SECRET === "string" ? env.ORIGIN_SHARED_SECRET.trim() : "";
   if (originSecret) {
     headers.set("X-TrailForge-Origin-Secret", originSecret);
+    // Preserve the ingress address across the outbound Worker and Railway proxies.
+    if (clientIp && isMcpPath(incomingUrl.pathname)) {
+      headers.set("X-TrailForge-Client-IP", clientIp);
+    }
   }
 
   return headers;
@@ -253,6 +258,10 @@ function buildClientResponseHeaders(upstreamHeaders, { upstreamOrigin = null, in
   return headers;
 }
 
+function isMcpPath(path) {
+  return path === "/mcp" || path.startsWith("/mcp/");
+}
+
 export async function onRequest(context) {
   const { request, env } = context;
   const incomingUrl = new URL(request.url);
@@ -273,6 +282,17 @@ export async function onRequest(context) {
   const method = request.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";
 
+  if (method !== "OPTIONS" && isMcpPath(incomingUrl.pathname) && env.MCP_RATE_LIMIT) {
+    const key = request.headers.get("CF-Connecting-IP") || "unknown";
+    const { success } = await env.MCP_RATE_LIMIT.limit({ key });
+    if (!success) {
+      const response = jsonError(429, "MCP request limit reached. Retry shortly.", incomingUrl);
+      response.headers.set("Retry-After", "10");
+      response.headers.set("Access-Control-Allow-Origin", "*");
+      response.headers.set("Access-Control-Expose-Headers", "Retry-After");
+      return response;
+    }
+  }
   const upstreamHeaders = buildUpstreamHeaders(request, incomingUrl, env);
 
   let upstreamResponse;

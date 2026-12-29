@@ -360,6 +360,10 @@ jobs:
               "main": str(workspace / "deploy" / "cloudflare" / "worker-entry.js"),
               "compatibility_date": "2025-11-01",
               "keep_vars": True,
+              "ratelimits": [{
+                  "name": "MCP_RATE_LIMIT", "namespace_id": "81326517",
+                  "simple": {"limit": 20, "period": 10},
+              }],
               "assets": {
                   "directory": str(workspace / "web" / "dist"),
                   "binding": "ASSETS",

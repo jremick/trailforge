@@ -1061,3 +1061,23 @@ def test_personal_tools_scope_enforcement_and_cross_user_isolation(
     sess_garage = call_raw("get_my_garage", {}, headers=alice_session, path="/mcp/auth")
     assert sess_garage["isError"] is False
     assert sess_garage["structuredContent"]["vehicles"][0]["name"] == "Alice 200 Series"
+
+
+@pytest.mark.parametrize("method, expected", [("session", 401), ("oauth", 200), ("pat", 200)])
+def test_required_mode_accepts_only_delegated_credentials(method: Any, expected: int) -> None:
+    def resolve(authorization_header: str | None, db: Session) -> McpAuthContext:
+        return McpAuthContext(
+            user=User(is_active=True), auth_method=method, scopes=frozenset({SCOPE_READ})
+        )
+
+    app = _build_test_mcp_app(
+        settings=Settings(mcp_auth_mode="oauth_required"),
+        auth_resolver=resolve,
+        db_session_factory=sessionmaker(),
+    )
+    with TestClient(app) as client:
+        for path in ("/mcp", "/mcp/auth"):
+            response = _mcp_rpc(
+                client, "ping", path=path, headers={"Authorization": "Bearer synthetic"}
+            )
+            assert response.status_code == expected

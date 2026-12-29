@@ -950,3 +950,95 @@ def test_full_w1_w2_w3_w4_e2e_oauth_pat_mcp_and_admin_metrics(
         reset_engine()
         get_settings.cache_clear()
         _truncate_all_integration_tables(postgis_engine)
+
+
+def test_mcp_worker_identity_survives_changing_proxy_peers() -> None:
+    secret = "synthetic-worker-secret-0123456789"
+    cfg = Settings(
+        origin_shared_secret=secret,
+        mcp_worker_client_ip=True,
+        rate_limit_mcp_per_min=2,
+        mcp_auth_mode="oauth_required",
+    )
+    app = _make_offline_app(cfg)
+
+    def request(peer: str, visitor: str, path: str = "/mcp", key: str = secret) -> int:
+        code, _, _ = asyncio.run(
+            _run_asgi_request(
+                app,
+                path=path,
+                client=(peer, 5000),
+                headers=[
+                    (b"x-trailforge-origin-secret", key.encode()),
+                    (b"x-trailforge-client-ip", visitor.encode()),
+                ],
+            )
+        )
+        return code
+
+    assert request("192.0.2.1", "198.51.100.1", key="invalid") == 403
+    assert request("192.0.2.1", "198.51.100.1") == 401
+    assert request("192.0.2.2", "198.51.100.1", "/mcp/auth") == 401
+    assert request("192.0.2.3", "198.51.100.1") == 429
+    assert request("192.0.2.3", "198.51.100.2") == 401
+    assert request("192.0.2.3", "invalid") == 403
+
+
+def test_mcp_worker_header_requires_verified_origin() -> None:
+    for secret, enabled in [("", True), ("synthetic-worker-secret-0123456789", False)]:
+        cfg = Settings(
+            origin_shared_secret=secret,
+            mcp_worker_client_ip=enabled,
+            rate_limit_mcp_per_min=1,
+            mcp_auth_mode="oauth_required",
+        )
+        app = _make_offline_app(cfg)
+        app.state.enforce_rate_limit_in_tests = True
+        with TestClient(app) as client:
+            for i, expected in [(1, 401), (2, 429)]:
+                res = _mcp_post(
+                    client,
+                    "ping",
+                    headers={
+                        "X-TrailForge-Origin-Secret": secret,
+                        "X-TrailForge-Client-IP": f"198.51.100.{i}",
+                    },
+                )
+                assert res.status_code == expected
+
+
+def test_mcp_tool_concurrency_rejects_excess_and_recovers(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mcp import types
+
+    from trailforge.mcp import server
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def handle(name: str, arguments: dict[str, Any]) -> types.CallToolResult:
+        started.set()
+        assert release.wait(5)
+        return types.CallToolResult(content=[types.TextContent(type="text", text="ready")])
+
+    monkeypatch.setattr(server, "call_mcp_tool", handle)
+    app = _make_offline_app(Settings(mcp_max_concurrent_tools=1))
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as pool:
+
+        def call() -> Any:
+            return _mcp_post(
+                client, "tools/call", {"name": "list_regions_and_packs", "arguments": {}}
+            ).json()["result"]
+
+        first = pool.submit(call)
+        try:
+            assert started.wait(3)
+            assert _mcp_post(client, "ping").status_code == 200
+            refused = call()
+            assert refused["isError"] and "busy" in refused["content"][0]["text"].lower()
+        finally:
+            release.set()
+        assert not first.result().get("isError")
+        assert not call().get("isError")
