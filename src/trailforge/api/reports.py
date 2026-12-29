@@ -342,7 +342,7 @@ def get_report_photo(
     report_statuses = db.execute(
         select(ConditionReport.status).where(ConditionReport.photo_url == expected_url)
     ).scalars().all()
-    if report_statuses and all(st == "hidden" for st in report_statuses):
+    if not any(st != "hidden" for st in report_statuses):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Photo not found",
@@ -353,7 +353,7 @@ def get_report_photo(
         media_type=media_type,
         headers={
             "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "public, max-age=31536000, immutable",
+            "Cache-Control": "no-store",
         },
     )
 

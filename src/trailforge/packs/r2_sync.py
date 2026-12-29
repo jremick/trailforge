@@ -15,12 +15,14 @@ import argparse
 import hashlib
 import hmac
 import json
+import os
 import sys
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -65,6 +67,7 @@ class R2SyncArtifact:
     content_type: str
     cache_control: str
     size_bytes: int
+    pack_generation: tuple[Path, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,13 +99,31 @@ def _md5_file_hex(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _iter_file_chunks(path: Path, chunk_size: int = _STREAM_CHUNK_BYTES) -> Iterator[bytes]:
-    with path.open("rb") as fh:
-        while True:
-            chunk = fh.read(chunk_size)
-            if not chunk:
-                break
-            yield chunk
+@contextmanager
+def _open_upload(artifact: R2SyncArtifact) -> Iterator[BinaryIO]:
+    if artifact.pack_generation is None:
+        with artifact.local_path.open("rb") as source:
+            yield source
+        return
+
+    # The builder atomically replaces a region directory. Read its manifest and artifact
+    # via one directory descriptor so a concurrent rebuild cannot swap in live data.
+    directory, expected_digest = artifact.pack_generation
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+
+        def open_in_generation(path: str, flags: int) -> int:
+            return os.open(path, flags, dir_fd=fd)
+
+        with open("manifest.json", "rb", opener=open_in_generation) as manifest:
+            if hashlib.file_digest(manifest, "sha256").hexdigest() != expected_digest:
+                raise RuntimeError(f"Pack generation changed for {directory.name}; rerun the sync.")
+        with open(
+            artifact.local_path.relative_to(directory), "rb", opener=open_in_generation
+        ) as source:
+            yield source
+    finally:
+        os.close(fd)
 
 
 def _hmac_sha256(key: bytes, message: str) -> bytes:
@@ -216,12 +237,15 @@ def _join_key(prefix: str, key: str) -> str:
     return f"{clean_prefix}/{clean_key}" if clean_prefix else clean_key
 
 
-def _manifest_policy_is(path: Path, expected: str) -> bool:
+def _current_manifest_digest(path: Path, expected: str) -> str | None:
     try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-        return isinstance(manifest, dict) and manifest.get("community_telemetry_policy") == expected
+        contents = path.read_bytes()
+        manifest = json.loads(contents)
+        if isinstance(manifest, dict) and manifest.get("community_telemetry_policy") == expected:
+            return _sha256_hex(contents)
     except (OSError, ValueError):
-        return False
+        return None
+    return None
 
 
 def discover_sync_artifacts(
@@ -238,7 +262,7 @@ def discover_sync_artifacts(
     if tiles_dir is not None:
         tdir = Path(tiles_dir).expanduser()
         if tdir.is_dir():
-            static_tiles_current = _manifest_policy_is(
+            static_tiles_current = _current_manifest_digest(
                 tdir / "manifest.json", STATIC_TILE_TELEMETRY_POLICY
             )
             for filename, content_type, cache_control in TILE_ARTIFACTS:
@@ -276,11 +300,12 @@ def discover_sync_artifacts(
                 if not rdir.is_dir():
                     continue
                 rid = rdir.name
-                current_policy = _manifest_policy_is(
+                manifest_digest = _current_manifest_digest(
                     rdir / "manifest.json", STATIC_PACK_TELEMETRY_POLICY
                 )
+                generation = (rdir, manifest_digest) if manifest_digest else None
                 for filename, content_type, cache_control in PACK_ARTIFACTS:
-                    if not current_policy and filename != "terrain.pmtiles":
+                    if generation is None and filename != "terrain.pmtiles":
                         continue
                     fpath = rdir / filename
                     if fpath.is_file():
@@ -293,9 +318,10 @@ def discover_sync_artifacts(
                                 content_type=content_type,
                                 cache_control=cache_control,
                                 size_bytes=int(fpath.stat().st_size),
+                                pack_generation=generation,
                             )
                         )
-                if current_policy:
+                if generation is not None:
                     shards_dir = rdir / SHARDS_DIRNAME
                     if shards_dir.is_dir():
                         for spath in sorted(shards_dir.glob("tracks_*.json.gz")):
@@ -310,6 +336,7 @@ def discover_sync_artifacts(
                                         content_type="application/gzip",
                                         cache_control="no-store",
                                         size_bytes=int(spath.stat().st_size),
+                                        pack_generation=generation,
                                     )
                                 )
 
@@ -447,11 +474,12 @@ def sync_to_r2(
                     "Content-Length": str(art.size_bytes),
                 },
             )
-            put_resp = http_client.put(
-                obj_url,
-                headers=put_headers,
-                content=_iter_file_chunks(art.local_path),
-            )
+            with _open_upload(art) as source:
+                put_resp = http_client.put(
+                    obj_url,
+                    headers=put_headers,
+                    content=iter(lambda: source.read(_STREAM_CHUNK_BYTES), b""),
+                )
             if put_resp.status_code not in (200, 201, 204):
                 raise RuntimeError(
                     f"R2 upload failed for {art.object_key!r}: "

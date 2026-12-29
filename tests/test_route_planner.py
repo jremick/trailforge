@@ -722,6 +722,69 @@ def test_route_planner_chaining_orientation_safety_crud_and_exports(
                 assert saved["analysis"]["total_length_m"] > 10000.0
                 assert saved["analysis"]["suitability"]["vehicle_class"] == "Touring 4WD"
 
+                # Force the opposite of the planner's first leg; following legs may stay automatic.
+                flags = [not saved["analysis"]["legs"][0]["reversed"], None]
+                manual_payload = {
+                    "name": "Reverse choice",
+                    "track_ids": [t_lower, t_ridge],
+                    "leg_directions": flags,
+                }
+                for bad_flags in ([True], ["false", None], [False, None, True]):
+                    assert (
+                        client.post(
+                            "/api/routes/plan", json={**manual_payload, "leg_directions": bad_flags}
+                        ).status_code
+                        == 422
+                    )
+                manual_plan = client.post("/api/routes/plan", json=manual_payload)
+                assert manual_plan.status_code == 200
+                assert manual_plan.json()["leg_directions"] == flags
+                assert manual_plan.json()["legs"][0]["reversed"] == flags[0]
+                manual_saved = client.post("/api/routes", headers=headers_a, json=manual_payload)
+                assert manual_saved.status_code == 201
+                manual_id = manual_saved.json()["id"]
+                manual_path = f"/api/routes/{manual_id}"
+                assert manual_saved.json()["analysis"]["legs"] == manual_plan.json()["legs"]
+                assert client.get(manual_path, headers=headers_a).json()["leg_directions"] == flags
+                assert (
+                    next(
+                        r
+                        for r in client.get("/api/routes", headers=headers_a).json()
+                        if r["id"] == manual_id
+                    )["leg_directions"]
+                    == flags
+                )
+                manual_export = client.get(
+                    manual_path + "/export", params={"format": "geojson"}, headers=headers_a
+                )
+                first_leg = next(
+                    f
+                    for f in manual_export.json()["features"]
+                    if f["geometry"]["type"] == "LineString"
+                )
+                assert first_leg["properties"]["reversed"] == flags[0]
+                assert (
+                    first_leg["geometry"]["coordinates"][0][:2] == manual_plan.json()["start_coord"]
+                )
+                patched_manual = client.patch(
+                    manual_path, headers=headers_a, json={"track_ids": [t_ridge, t_lower]}
+                )
+                assert patched_manual.status_code == 200
+                assert patched_manual.json()["leg_directions"] == [None, flags[0]]
+                assert (
+                    client.patch(
+                        manual_path, headers=headers_a, json={"leg_directions": [False]}
+                    ).status_code
+                    == 422
+                )
+                assert (
+                    client.patch(
+                        manual_path, headers=headers_a, json={"leg_directions": None}
+                    ).json()["leg_directions"]
+                    is None
+                )
+                assert client.delete(manual_path, headers=headers_a).status_code == 200
+
                 # List saved routes for User A
                 r_list = client.get("/api/routes", headers=headers_a)
                 assert r_list.status_code == 200

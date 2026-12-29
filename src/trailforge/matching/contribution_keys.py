@@ -58,3 +58,36 @@ def trip_contribution_hash_sql() -> ColumnElement[str]:
     key = case(contribution_keyring(), value=Trip.contribution_key_id)
     message = func.concat("trailforge:contrib:v1:", Trip.id, ":", Trip.contribution_nonce)
     return func.encode(func.hmac(message, key, "sha256"), "hex")
+
+
+def withdraw_trip_contributions(db: Session, hashes: list[str | None]) -> tuple[int, int]:
+    """Withdraw only the selected trips, then rebuild the affected public grades once."""
+    from sqlalchemy import delete
+
+    from trailforge.db.models import TelemetryObservation, UnmappedTrackCandidate
+    from trailforge.grading.live import lock_community_grading, refresh_grades_after_withdrawal
+
+    keys = [key for key in hashes if key is not None]
+    if not keys:
+        return 0, 0
+    lock_community_grading(db)
+    affected_segments: set[str] = set()
+    observations = 0
+    unmapped = 0
+    for offset in range(0, len(keys), 1000):
+        batch = keys[offset : offset + 1000]
+        segments = db.scalars(
+            delete(TelemetryObservation)
+            .where(TelemetryObservation.contribution_hash.in_(batch))
+            .returning(TelemetryObservation.segment_id)
+        ).all()
+        observations += len(segments)
+        affected_segments.update(segments)
+        result = db.execute(
+            delete(UnmappedTrackCandidate).where(
+                UnmappedTrackCandidate.contribution_hash.in_(batch)
+            )
+        )
+        unmapped += int(result.rowcount or 0)
+    refresh_grades_after_withdrawal(db, list(affected_segments))
+    return observations, unmapped

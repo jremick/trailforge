@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import BaseModel, Field, StrictBool, StringConstraints, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -31,6 +31,7 @@ from trailforge.routes.planner import (
     TrackNotFoundError,
     build_gridforge_cli,
     plan_route_with_geometry,
+    retain_leg_directions,
     slugify_route_name,
     summarize_saved_routes,
 )
@@ -79,6 +80,9 @@ class RoutePlanRequest(BaseModel):
 
     name: _NonEmptyRouteName | None = None
     track_ids: list[_NonEmptyTrackId] = Field(..., min_length=1, max_length=MAX_ROUTE_TRACKS)
+    leg_directions: list[StrictBool | None] | None = Field(
+        default=None, max_length=MAX_ROUTE_TRACKS
+    )
     vehicle_class: str | None = None
     waypoints: list[RouteWaypointInput] = Field(default_factory=list, max_length=100)
 
@@ -95,6 +99,9 @@ class SavedRouteCreateRequest(BaseModel):
     notes: str | None = Field(default=None, max_length=2000)
     track_ids: list[_NonEmptyTrackId] = Field(..., min_length=1, max_length=MAX_ROUTE_TRACKS)
     waypoints: list[RouteWaypointInput] = Field(default_factory=list, max_length=100)
+    leg_directions: list[StrictBool | None] | None = Field(
+        default=None, max_length=MAX_ROUTE_TRACKS
+    )
     vehicle_class: str | None = None
 
     @field_validator("vehicle_class")
@@ -112,6 +119,9 @@ class SavedRouteUpdateRequest(BaseModel):
         default=None, min_length=1, max_length=MAX_ROUTE_TRACKS
     )
     waypoints: list[RouteWaypointInput] | None = Field(default=None, max_length=100)
+    leg_directions: list[StrictBool | None] | None = Field(
+        default=None, max_length=MAX_ROUTE_TRACKS
+    )
     vehicle_class: str | None = None
 
     @field_validator("vehicle_class")
@@ -127,6 +137,7 @@ class SavedRouteSummaryResponse(BaseModel):
     name: str
     notes: str | None = None
     track_ids: list[str]
+    leg_directions: list[bool | None] | None = None
     waypoints: list[RouteWaypoint] = Field(default_factory=list)
     vehicle_class: str | None = None
     leg_count: int
@@ -150,6 +161,7 @@ class SavedRouteDetailResponse(BaseModel):
     name: str
     notes: str | None = None
     track_ids: list[str]
+    leg_directions: list[bool | None] | None = None
     waypoints: list[RouteWaypoint] = Field(default_factory=list)
     vehicle_class: str | None = None
     created_at: datetime
@@ -177,17 +189,16 @@ def _parse_route_uuid(route_id: str) -> uuid.UUID:
         ) from exc
 
 
-def _load_owned_route(db: Session, user: User, route_id: str) -> PlannedRoute:
+def _load_owned_route(
+    db: Session, user: User, route_id: str, *, lock: bool = False
+) -> PlannedRoute:
     rid = _parse_route_uuid(route_id)
-    route = db.execute(
-        select(PlannedRoute)
-        .where(PlannedRoute.id == rid, PlannedRoute.user_id == user.id)
-        .limit(1)
-    ).scalar_one_or_none()
+    stmt = select(PlannedRoute).where(PlannedRoute.id == rid, PlannedRoute.user_id == user.id)
+    if lock:
+        stmt = stmt.with_for_update()
+    route = db.scalar(stmt)
     if route is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Planned route not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Planned route not found")
     return route
 
 
@@ -195,6 +206,7 @@ def _run_plan_or_http_error(
     db: Session,
     *,
     track_ids: list[str],
+    leg_directions: list[bool | None] | None,
     vehicle_class: str | None,
     vehicle_profile: VehicleProfile | None,
     waypoints: list[RouteWaypoint] | list[dict[str, object]],
@@ -204,6 +216,7 @@ def _run_plan_or_http_error(
         return plan_route_with_geometry(
             db,
             track_ids,
+            leg_directions=leg_directions,
             vehicle_class=vehicle_class,
             vehicle_profile=vehicle_profile,
             waypoints=waypoints,
@@ -240,6 +253,7 @@ def _build_saved_detail(
         name=route.name,
         notes=route.notes,
         track_ids=list(route.track_ids or []),
+        leg_directions=route.leg_directions,
         waypoints=_route_waypoints_from_model(route),
         vehicle_class=route.vehicle_class,
         created_at=route.created_at,
@@ -291,6 +305,7 @@ def plan_ad_hoc_route(
     analysis, _ = _run_plan_or_http_error(
         db,
         track_ids=list(payload.track_ids),
+        leg_directions=payload.leg_directions,
         vehicle_class=payload.vehicle_class,
         vehicle_profile=profile,
         waypoints=waypoints,
@@ -312,6 +327,7 @@ def export_ad_hoc_route(
     analysis, leg_tracks = _run_plan_or_http_error(
         db,
         track_ids=list(payload.track_ids),
+        leg_directions=payload.leg_directions,
         vehicle_class=payload.vehicle_class,
         vehicle_profile=profile,
         waypoints=waypoints,
@@ -354,6 +370,7 @@ def list_saved_routes(
                     name=route.name,
                     notes=route.notes,
                     track_ids=tids,
+                    leg_directions=route.leg_directions,
                     waypoints=wps,
                     vehicle_class=route.vehicle_class,
                     leg_count=stats["leg_count"],
@@ -378,6 +395,7 @@ def list_saved_routes(
                     name=route.name,
                     notes=route.notes,
                     track_ids=tids,
+                    leg_directions=route.leg_directions,
                     waypoints=wps,
                     vehicle_class=route.vehicle_class,
                     leg_count=len(tids),
@@ -401,6 +419,7 @@ def create_saved_route(
     analysis, _ = _run_plan_or_http_error(
         db,
         track_ids=list(payload.track_ids),
+        leg_directions=payload.leg_directions,
         vehicle_class=payload.vehicle_class,
         vehicle_profile=profile,
         waypoints=waypoints,
@@ -413,6 +432,7 @@ def create_saved_route(
         name=payload.name.strip(),
         notes=payload.notes.strip() if payload.notes and payload.notes.strip() else None,
         track_ids=list(payload.track_ids),
+        leg_directions=payload.leg_directions,
         waypoints_json=[wp.model_dump() for wp in waypoints],
         vehicle_class=payload.vehicle_class,
         created_at=now,
@@ -448,6 +468,7 @@ def get_saved_route(
     analysis, _ = _run_plan_or_http_error(
         db,
         track_ids=list(route.track_ids or []),
+        leg_directions=route.leg_directions,
         vehicle_class=effective_vc,
         vehicle_profile=profile,
         waypoints=waypoints,
@@ -464,7 +485,7 @@ def update_saved_route(
     db: Session = Depends(get_db),
 ) -> SavedRouteDetailResponse:
     """Update an owned saved route's name, notes, track_ids, waypoints, or vehicle_class."""
-    route = _load_owned_route(db, user, route_id)
+    route = _load_owned_route(db, user, route_id, lock=True)
 
     fields_set = payload.model_fields_set
     new_name = payload.name.strip() if payload.name is not None else route.name
@@ -480,6 +501,11 @@ def update_saved_route(
         )
     new_track_ids = (
         list(payload.track_ids) if payload.track_ids is not None else list(route.track_ids or [])
+    )
+    new_directions = (
+        payload.leg_directions
+        if "leg_directions" in fields_set
+        else retain_leg_directions(route.track_ids, route.leg_directions, new_track_ids)
     )
     new_waypoints = (
         [RouteWaypoint(**wp.model_dump()) for wp in payload.waypoints]
@@ -499,6 +525,7 @@ def update_saved_route(
     analysis, _ = _run_plan_or_http_error(
         db,
         track_ids=new_track_ids,
+        leg_directions=new_directions,
         vehicle_class=new_vehicle_class,
         vehicle_profile=profile,
         waypoints=new_waypoints,
@@ -507,6 +534,7 @@ def update_saved_route(
 
     route.name = new_name
     route.notes = new_notes
+    route.leg_directions = new_directions
     route.track_ids = new_track_ids
     route.waypoints_json = [wp.model_dump() for wp in new_waypoints]
     route.vehicle_class = new_vehicle_class
@@ -543,6 +571,7 @@ def export_saved_route(
     analysis, leg_tracks = _run_plan_or_http_error(
         db,
         track_ids=list(route.track_ids or []),
+        leg_directions=route.leg_directions,
         vehicle_class=route.vehicle_class,
         vehicle_profile=profile,
         waypoints=waypoints,

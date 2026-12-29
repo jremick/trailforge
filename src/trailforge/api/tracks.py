@@ -1485,11 +1485,12 @@ def get_track_details_batch(
 
     # 5. Batched closures, reports, and live summaries
     closures_map = _load_closures_by_track(db, found_ids)
-    reports_map = get_reports_for_tracks(
-        db,
-        found_ids,
-        include_resolved=False,
-        include_vote_assessment=include_vote_assessment,
+    reports_map = (
+        get_reports_for_tracks(
+            db, found_ids, include_resolved=False, include_vote_assessment=include_vote_assessment
+        )
+        if include_community
+        else {}
     )
     live_map = get_live_summaries_for_tracks(db, found_ids, include_community=include_community)
 

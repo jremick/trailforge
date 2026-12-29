@@ -44,6 +44,25 @@ MAX_WET_SCORE_ADJUSTMENT: Final[float] = 12.0
 _MAX_OPEN_METEO_BYTES: Final[int] = 128 * 1024
 _MAX_OPEN_METEO_HOURS: Final[int] = 192  # Up to one week of history plus a day of forecast
 
+RainfallProvenance = Literal["open_meteo", "override", "unavailable", "unknown"]
+
+_RAINFALL_SOURCES: dict[RainfallProvenance, str] = {
+    "open_meteo": OPEN_METEO_SOURCE,
+    "override": "Operator override",
+    "unavailable": "Unavailable",
+    "unknown": "Unknown",
+}
+
+
+def _stored_provenance(value: str) -> RainfallProvenance:
+    # Legacy "open-meteo" identified provider readings AND operator overrides.
+    if value == "open_meteo":
+        return "open_meteo"
+    if value == "override":
+        return "override"
+    return "unknown"
+
+
 ApiWetRiskLiteral = Literal["dry", "damp", "wet", "heavy_rain"]
 DbWetRiskLiteral = WetRiskLiteral  # "dry" | "damp" | "wet" | "saturated"
 
@@ -92,6 +111,7 @@ class RainfallReading(BaseModel):
     centroid_lon: float
     centroid_lat: float
     source: str = OPEN_METEO_SOURCE
+    provenance: RainfallProvenance = "unknown"
     attribution: str = OPEN_METEO_ATTRIBUTION
     rain_24h_mm: float = Field(..., ge=0.0)
     rain_72h_mm: float = Field(..., ge=0.0)
@@ -197,6 +217,7 @@ def compute_segment_wet_adjustment(
 
     context: dict[str, Any] = {
         "source": reading.source,
+        "provenance": reading.provenance,
         "attribution": reading.attribution,
         "grid_cell_id": reading.grid_cell_id,
         "fetched_at": reading.fetched_at.isoformat(),
@@ -277,45 +298,31 @@ def parse_open_meteo_hourly_payload(
         raise ValueError("Open-Meteo 'hourly.time' and 'hourly.precipitation' arrays invalid")
     if len(times) > _MAX_OPEN_METEO_HOURS:
         raise ValueError("Open-Meteo hourly response exceeds the sample limit")
-    if not times:
-        return (0.0, 0.0, None)
-
-    parsed_pairs: list[tuple[datetime, float]] = []
+    cutoff = (now or datetime.now(UTC)).astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    samples: dict[datetime, float] = {}
     for raw_t, raw_p in zip(times, precip, strict=True):
-        if not isinstance(raw_t, str):
+        if (
+            not isinstance(raw_t, str)
+            or not isinstance(raw_p, (float, int))
+            or isinstance(raw_p, bool)
+        ):
             continue
         ts = _parse_open_meteo_time(raw_t)
-        val = 0.0 if raw_p is None else float(raw_p)
-        if not math.isfinite(val) or val < 0.0:
-            val = 0.0
-        parsed_pairs.append((ts, val))
+        if ts > cutoff:
+            continue
+        if ts in samples:
+            raise ValueError("Duplicate Open-Meteo precipitation timestamp")
+        if math.isfinite(raw_p) and raw_p >= 0:
+            samples[ts] = float(raw_p)
 
-    if not parsed_pairs:
-        return (0.0, 0.0, None)
-
-    parsed_pairs.sort(key=lambda item: item[0])
-    ref_now = (now or datetime.now(UTC)).astimezone(UTC)
-    min_ts = parsed_pairs[0][0]
-    max_ts = parsed_pairs[-1][0]
-
-    # When `now` is within payload window (live or aligned mock), filter strictly <= now
-    if min_ts <= ref_now <= max_ts + timedelta(hours=24):
-        cutoff = ref_now
-    else:
-        # Fallback for historical fixtures: exclude trailing 24 h forecast if >= 96 h present
-        cutoff = max_ts - timedelta(hours=24) if len(parsed_pairs) >= 96 else max_ts
-
-    cut_24 = cutoff - timedelta(hours=24)
-    cut_72 = cutoff - timedelta(hours=72)
-    cut_7d = cutoff - timedelta(days=7)
-
-    rain_24h = sum(val for ts, val in parsed_pairs if cut_24 < ts <= cutoff)
-    rain_72h = sum(val for ts, val in parsed_pairs if cut_72 < ts <= cutoff)
-    span_hours = (cutoff - min_ts).total_seconds() / 3600.0
-    rain_7d: float | None = (
-        round(sum(val for ts, val in parsed_pairs if cut_7d < ts <= cutoff), 2)
-        if span_hours >= 144.0
-        else None
+    required = [cutoff - timedelta(hours=i) for i in range(72)]
+    if not all(ts in samples for ts in required):
+        raise ValueError("Open-Meteo hourly response lacks a complete trailing 72-hour window")
+    rain_24h = sum(samples[ts] for ts in required[:24])
+    rain_72h = sum(samples[ts] for ts in required)
+    week = [cutoff - timedelta(hours=i) for i in range(168)]
+    rain_7d = (
+        round(sum(samples[ts] for ts in week), 2) if all(ts in samples for ts in week) else None
     )
     return (round(rain_24h, 2), round(rain_72h, 2), rain_7d)
 
@@ -360,6 +367,7 @@ def fetch_open_meteo_rainfall(
     rain_24h, rain_72h, rain_7d = parse_open_meteo_hourly_payload(payload, now=ref_now)
     api_risk, db_risk = classify_regional_wet_risk(rain_72h)
     return RainfallReading(
+        provenance="open_meteo",
         grid_cell_id=cell_id,
         centroid_lon=cell_lon,
         centroid_lat=cell_lat,
@@ -382,7 +390,7 @@ def persist_rainfall_snapshot(session: Session, reading: RainfallReading) -> Non
             centroid_geom=from_shape(
                 Point(reading.centroid_lon, reading.centroid_lat), srid=4326
             ),
-            source_provider="open-meteo",
+            source_provider=reading.provenance,
             rain_24h_mm=round(reading.rain_24h_mm, 2),
             rain_72h_mm=round(reading.rain_72h_mm, 2),
             rain_7d_mm=round(reading.rain_7d_mm, 2) if reading.rain_7d_mm is not None else None,
@@ -392,6 +400,7 @@ def persist_rainfall_snapshot(session: Session, reading: RainfallReading) -> Non
         .on_conflict_do_update(
             constraint="uq_rainfall_snapshots_cell_fetched",
             set_={
+                "source_provider": reading.provenance,
                 "rain_24h_mm": round(reading.rain_24h_mm, 2),
                 "rain_72h_mm": round(reading.rain_72h_mm, 2),
                 "rain_7d_mm": (
@@ -416,6 +425,7 @@ def get_latest_cached_rainfall(
     row = session.execute(
         select(
             RainfallSnapshot.grid_cell_id,
+            RainfallSnapshot.source_provider,
             RainfallSnapshot.rain_24h_mm,
             RainfallSnapshot.rain_72h_mm,
             RainfallSnapshot.rain_7d_mm,
@@ -442,7 +452,10 @@ def get_latest_cached_rainfall(
     age_hours = (ref_now - fetched_at).total_seconds() / 3600.0
     is_stale = mark_stale or age_hours > RAINFALL_STALE_AFTER_HOURS
     api_risk, db_risk = classify_regional_wet_risk(float(row.rain_72h_mm))
+    provenance = _stored_provenance(row.source_provider)
     return RainfallReading(
+        source=_RAINFALL_SOURCES[provenance],
+        provenance=provenance,
         grid_cell_id=row.grid_cell_id,
         centroid_lon=cell_lon,
         centroid_lat=cell_lat,
@@ -480,6 +493,8 @@ def resolve_cell_rainfall(
         )
         api_risk, db_risk = classify_regional_wet_risk(r72)
         reading = RainfallReading(
+            provenance="override",
+            source=_RAINFALL_SOURCES["override"],
             grid_cell_id=cell_id,
             centroid_lon=cell_lon,
             centroid_lat=cell_lat,
@@ -505,26 +520,12 @@ def resolve_cell_rainfall(
                 cell_id,
                 exc,
             )
-            cached = get_latest_cached_rainfall(session, cell_id, now=ref_now, mark_stale=True)
-            if cached is not None:
-                return cached
-            return RainfallReading(
-                grid_cell_id=cell_id,
-                centroid_lon=cell_lon,
-                centroid_lat=cell_lat,
-                rain_24h_mm=0.0,
-                rain_72h_mm=0.0,
-                rain_7d_mm=None,
-                wet_risk_level="dry",
-                db_wet_risk_level="dry",
-                fetched_at=ref_now,
-                is_stale=True,
-            )
-
-    cached = get_latest_cached_rainfall(session, cell_id, now=ref_now, mark_stale=False)
+    cached = get_latest_cached_rainfall(session, cell_id, now=ref_now, mark_stale=fetch_live)
     if cached is not None:
         return cached
     return RainfallReading(
+        provenance="unavailable",
+        source=_RAINFALL_SOURCES["unavailable"],
         grid_cell_id=cell_id,
         centroid_lon=cell_lon,
         centroid_lat=cell_lat,
@@ -534,7 +535,7 @@ def resolve_cell_rainfall(
         wet_risk_level="dry",
         db_wet_risk_level="dry",
         fetched_at=ref_now,
-        is_stale=False,
+        is_stale=True,
     )
 
 
@@ -548,6 +549,7 @@ def get_rainfall_summary(
     ranked = (
         select(
             RainfallSnapshot.grid_cell_id.label("grid_cell_id"),
+            RainfallSnapshot.source_provider.label("source_provider"),
             RainfallSnapshot.rain_24h_mm.label("rain_24h_mm"),
             RainfallSnapshot.rain_72h_mm.label("rain_72h_mm"),
             RainfallSnapshot.rain_7d_mm.label("rain_7d_mm"),
@@ -565,6 +567,7 @@ def get_rainfall_summary(
     rows = session.execute(
         select(
             ranked.c.grid_cell_id,
+            ranked.c.source_provider,
             ranked.c.rain_24h_mm,
             ranked.c.rain_72h_mm,
             ranked.c.rain_7d_mm,
@@ -600,9 +603,12 @@ def get_rainfall_summary(
         except (IndexError, ValueError):
             cell_lon, cell_lat = 0.0, 0.0
 
+        provenance = _stored_provenance(row.source_provider)
         snapshots.append(
             {
                 "grid_cell_id": row.grid_cell_id,
+                "provenance": provenance,
+                "source": _RAINFALL_SOURCES[provenance],
                 "lon": cell_lon,
                 "lat": cell_lat,
                 "rain_24h_mm": round(float(row.rain_24h_mm), 2),

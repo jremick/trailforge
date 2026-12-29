@@ -850,7 +850,12 @@ def test_all_public_and_app_tools_end_to_end_offline(seeded_mcp_env: dict[str, A
     assert "<gpx" in gpx_res["structuredContent"]["content"]
     assert "gridforge render" in gpx_res["structuredContent"]["gridforge_cli"]
 
-    gj_res = call("export_route_file", {"track_ids": track_ids[:2], "format": "geojson"})
+    gj_res = call(
+        "export_route_file",
+        {"track_ids": [first_tid], "leg_directions": [True], "format": "geojson"},
+    )
+    assert gj_res["structuredContent"]["export_method"] == "POST"
+    assert gj_res["structuredContent"]["export_body"]["leg_directions"] == [True]
     assert gj_res["structuredContent"]["format"] == "geojson"
     assert '"FeatureCollection"' in gj_res["structuredContent"]["content"]
 
@@ -983,6 +988,7 @@ def test_personal_tools_scope_enforcement_and_cross_user_isolation(
         "save_planned_route",
         {
             "name": "Alice AI Planned Trip",
+            "leg_directions": [False, True],
             "track_ids": track_ids[:2],
             "notes": "Packed recovery gear",
         },
@@ -997,11 +1003,14 @@ def test_personal_tools_scope_enforcement_and_cross_user_isolation(
     # Update owned route succeeds
     upd_rt = call_raw(
         "save_planned_route",
-        {"route_id": new_route_id, "name": "Alice Renamed Trip", "track_ids": track_ids[:2]},
+        {"route_id": new_route_id, "name": "Alice Renamed Trip", "track_ids": [track_ids[1]]},
         headers=alice_rw,
     )
     assert upd_rt["isError"] is False
     assert upd_rt["structuredContent"]["route"]["name"] == "Alice Renamed Trip"
+
+    with seeded_mcp_env["SessionLocal"]() as db:
+        assert db.get(PlannedRoute, uuid.UUID(new_route_id)).leg_directions == [True]
 
     # Save personal pin & toggle favorite (add + remove)
     saved_pin = call_raw(

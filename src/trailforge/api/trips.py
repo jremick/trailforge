@@ -16,7 +16,7 @@ from geoalchemy2.shape import from_shape
 from pydantic import AliasChoices, BaseModel, Field, StringConstraints, ValidationError
 from pyproj import Transformer
 from shapely.geometry import LineString, Point
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from trailforge.api.middleware import check_upload_quota
@@ -43,8 +43,6 @@ from trailforge.export.formats import (
 )
 from trailforge.grading.live import (
     MIN_PUBLIC_CONTRIBUTORS,
-    lock_community_grading,
-    refresh_grades_after_withdrawal,
 )
 from trailforge.matching import (
     MAX_PRIVACY_TRIM_M,
@@ -68,6 +66,7 @@ from trailforge.matching.contribution_keys import (
     contribution_key_id,
     trip_contribution_hash,
     trip_contribution_hash_sql,
+    withdraw_trip_contributions,
 )
 from trailforge.matching.hmm import MatchBudgetExceeded
 from trailforge.matching.parser import MAX_IMU_SAMPLES, MAX_TRACE_POINTS
@@ -77,8 +76,10 @@ router = APIRouter(prefix="/api", tags=["trips"])
 
 TripVisibilityLiteral = Literal["private", "community_anonymous"]
 ExportFormatLiteral = Literal["gpx", "geojson"]
-RecordingSourceInputLiteral = Literal["pwa", "pwa_browser", "capacitor_ios", "capacitor_android"]
-RecordingSourceLiteral = Literal["pwa", "capacitor_ios", "capacitor_android"]
+RecordingSourceInputLiteral = Literal[
+    "pwa", "pwa_browser", "capacitor_ios", "capacitor_android", "native_ios"
+]
+RecordingSourceLiteral = Literal["pwa", "capacitor_ios", "capacitor_android", "native_ios"]
 
 _MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB max GPX/JSON trace upload
 _MAX_SPEED_KMH = 160.0
@@ -339,25 +340,6 @@ async def _match_trip_trace(matcher: TrackMatcher, points: list[GpsPoint]) -> Ma
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
-
-
-def _revoke_trip_contributions(db: Session, contrib_hash: str | None) -> tuple[int, int]:
-    """Delete inputs and refresh persisted public evidence before committing the withdrawal."""
-    if contrib_hash is None:
-        return 0, 0
-    lock_community_grading(db)
-    segments = db.scalars(
-        delete(TelemetryObservation)
-        .where(TelemetryObservation.contribution_hash == contrib_hash)
-        .returning(TelemetryObservation.segment_id)
-    ).all()
-    unm_res = db.execute(
-        delete(UnmappedTrackCandidate).where(
-            UnmappedTrackCandidate.contribution_hash == contrib_hash
-        )
-    )
-    refresh_grades_after_withdrawal(db, segments)
-    return len(segments), int(unm_res.rowcount or 0)
 
 
 def _lookup_track_ids_for_segments(
@@ -1178,7 +1160,7 @@ async def update_trip(
     elif payload.visibility is not None and (payload.visibility != trip.visibility or reaffirming):
         if payload.visibility == "private":
             # Immediate revocation: purge anonymized telemetry & unmapped rows + rotate nonce
-            _revoke_trip_contributions(db, _owned_trip_contribution_hash(trip))
+            withdraw_trip_contributions(db, [_owned_trip_contribution_hash(trip)])
             trip.contribution_nonce = uuid.uuid4()
             trip.contribution_key_id = None
             trip.community_consent_confirmed = False
@@ -1250,7 +1232,9 @@ def delete_trip(
 ) -> dict[str, Any]:
     """Revoke any published anonymized telemetry via contribution_hash and delete the trip."""
     trip = _get_owned_trip(db, current_user, trip_id, for_update=True)
-    revoked_obs, revoked_unm = _revoke_trip_contributions(db, _owned_trip_contribution_hash(trip))
+    revoked_obs, revoked_unm = withdraw_trip_contributions(
+        db, [_owned_trip_contribution_hash(trip)]
+    )
     db.delete(trip)
     db.commit()
     return {

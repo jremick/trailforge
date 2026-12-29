@@ -38,6 +38,8 @@ TrailForge embeds a **stateless Streamable HTTP MCP server** directly inside Fas
 
 ---
 
+Route planning, saving and export accept optional `leg_directions` aligned with `track_ids`. For example, `[true, null, false]` reverses the first leg, lets the planner choose the second, and keeps the third forward. The same field is available on the REST plan, saved-route and export requests. Older saved routes use automatic orientation. A saved-route update that omits the field retains existing directions for the remaining tracks.
+
 ## 2. Authentication Options
 
 ### Option A: Anonymous Public Access (Zero Setup)

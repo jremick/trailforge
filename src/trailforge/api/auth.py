@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, SecretStr, StringConstraints
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from trailforge.auth.dependencies import require_expected_account, resolve_request_auth_context
+from trailforge.auth.deletion import delete_account_data, purge_deleted_report_photos
+from trailforge.auth.dependencies import (
+    get_current_user,
+    require_expected_account,
+    resolve_request_auth_context,
+)
 from trailforge.auth.invites import (
     get_demo_banner,
     get_registration_mode,
@@ -52,6 +58,10 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class DeleteAccountRequest(BaseModel):
+    password: SecretStr = Field(..., min_length=1, max_length=128)
+
+
 class UserPublic(BaseModel):
     id: str
     email: str
@@ -76,6 +86,7 @@ class AuthConfigResponse(BaseModel):
     registration_mode: Literal["open", "invite_only", "closed"]
     demo_banner: str
     allow_anonymous_browsing: bool = True
+    account_deletion_enabled: bool = True
 
 
 def _get_active_vehicle_id(db: Session, user: User) -> str | None:
@@ -346,3 +357,29 @@ def get_me(
             detail="Account is suspended",
         )
     return AuthMeResponse(authenticated=True, user=_to_user_public(db, user))
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+def delete_own_account(
+    payload: DeleteAccountRequest,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Delete only the authenticated session owner's account after password confirmation."""
+    if not request.headers.get("X-TrailForge-Account"):
+        raise HTTPException(status_code=428, detail="Confirm the signed-in account before deletion")
+    if not verify_password(payload.password.get_secret_value(), user.password_hash):
+        raise HTTPException(status_code=403, detail="Incorrect password")
+    delete_account_data(db, user)
+    try:
+        purge_deleted_report_photos(db)
+    except SQLAlchemyError:
+        db.rollback()
+        logging.getLogger(__name__).exception("Attachment cleanup deferred after account deletion")
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    cfg = get_settings()
+    response.delete_cookie(
+        cfg.auth_cookie_name, path="/", httponly=True, samesite="lax", secure=cfg.auth_cookie_secure
+    )
+    return response

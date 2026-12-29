@@ -82,7 +82,7 @@ SNAPSHOT_FILENAME: Final[str] = "snapshot.json"
 SHARDS_DIRNAME: Final[str] = "shards"
 VECTOR_TILE_FILENAME: Final[str] = "vector.pmtiles"
 TERRAIN_TILE_FILENAME: Final[str] = "terrain.pmtiles"
-STATIC_PACK_TELEMETRY_POLICY: Final[str] = "static_v2"
+STATIC_PACK_TELEMETRY_POLICY: Final[str] = "static_v3"
 BUNDLE_FILENAME: Final[str] = "bundle.tar.gz"
 
 SNAPSHOT_FORMAT_INLINE: Final[Literal["inline_v1"]] = "inline_v1"
@@ -685,7 +685,7 @@ def _stream_region_auxiliary_sections(
             counts["closures"] += 1
     fh.write("]")
 
-    # 6. Stream active condition reports inside region (zero author email)
+    # 6. Only revocable, server-hosted packs include user-authored reports.
     fh.write(',"reports":[')
     report_spatial_filter: Any = func.ST_Intersects(ConditionReport.geom, env_geom)
     if track_id_set:
@@ -696,6 +696,7 @@ def _stream_region_auxiliary_sections(
     region_report_ids = set(
         session.execute(
             select(ConditionReport.id).where(
+                include_community,
                 ConditionReport.status != "hidden",
                 report_spatial_filter,
             )

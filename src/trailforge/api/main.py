@@ -6,6 +6,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import anyio
 import uvicorn
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
@@ -39,6 +40,7 @@ from trailforge.api.trips import router as trips_router
 from trailforge.api.user_data import router as user_data_router
 from trailforge.api.vehicles import router as vehicles_router
 from trailforge.auth import security as auth_security
+from trailforge.auth.deletion import purge_deleted_report_photos
 from trailforge.auth.tokens import resolve_bearer_token
 from trailforge.config import (
     DEV_DEFAULT_AUTH_SECRET_KEY,
@@ -92,6 +94,24 @@ def _validate_startup_secrets(cfg: Settings) -> None:
     )
 
 
+def _retry_photo_purges() -> None:
+    from trailforge.db.session import get_engine
+
+    with Session(get_engine()) as db:
+        purge_deleted_report_photos(db)
+
+
+async def _maintain_uploads() -> None:
+    # Deletion normally removes files in the request. Retry durable pending work
+    # on an API process with the same uploads volume, including after restart.
+    while True:
+        await anyio.sleep(60)
+        try:
+            await anyio.to_thread.run_sync(_retry_photo_purges)
+        except Exception:
+            logger.exception("Deferred report attachment cleanup failed")
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Construct and configure the TrailForge FastAPI application."""
     cfg = settings or get_settings()
@@ -127,8 +147,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         logger.info("Starting %s v%s", SERVICE_NAME, __version__)
         try:
-            async with mcp_lifespan(mcp_apps):
-                yield
+            async with mcp_lifespan(mcp_apps), anyio.create_task_group() as tasks:
+                tasks.start_soon(_maintain_uploads)
+                try:
+                    yield
+                finally:
+                    tasks.cancel_scope.cancel()
         finally:
             flush_usage_metrics()
             reset_engine()

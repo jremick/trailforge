@@ -6,6 +6,11 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      backend_only:
+        description: "Build just the backend image for an untagged manual deployment"
+        required: false
+        default: false
+        type: boolean
       tag:
         description: "Optional Git semver tag to build and publish (e.g. v1.0.0-beta.1 or v1.0.0)"
         required: false
@@ -129,6 +134,7 @@ jobs:
   build-web:
     name: Build & Push Web PWA Image (linux/amd64, linux/arm64)
     needs: resolve-tag
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.tag != '' || !inputs.backend_only }}
     permissions:
       contents: read
       packages: write

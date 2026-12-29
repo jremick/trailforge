@@ -16,6 +16,8 @@ import {
   removeRouteTrackAt,
   removeRouteTrackId,
   reorderRouteTracks,
+  selectRouteLegs,
+  routeLegFields,
   slugifyRouteName,
 } from "./routeHelpers";
 import { buildTrailForgeStyle } from "./style";
@@ -416,6 +418,31 @@ describe("GridForge Strip-Route CLI formatting", () => {
 });
 
 describe("Offline Multi-Track Route Planner, Map GeoJSON & GPX/GeoJSON Export", () => {
+  it("keeps saved directions with each leg when reordered and exported offline", () => {
+    const ids = [DAVIES_LOWER.track_id, DAVIES_RIDGE_REVERSED.track_id, DAVIES_LOWER.track_id];
+    const loaded = selectRouteLegs(ids, [true, null, false]);
+    const edited = removeRouteTrackAt(moveRouteTrackDown(loaded, 0), 0);
+    const payload = routeLegFields(edited);
+    expect(payload).toEqual({ track_ids: [ids[0], ids[2]], leg_directions: [true, false] });
+    const route = planRouteOffline([DAVIES_LOWER], payload);
+    expect(route.legs.map(leg => leg.reversed)).toEqual([true, false]);
+    expect(route.leg_directions).toEqual([true, false]);
+    const lines = buildPlannedRouteMapGeoJson(route).lineFc.features;
+    expect(lines[0]!.geometry.coordinates).toEqual([...lines[1]!.geometry.coordinates].reverse());
+    const exported = buildRouteClientGeoJson(route);
+    expect(exported.features[0]!.geometry).toEqual(lines[0]!.geometry);
+    expect(routeLegFields(selectRouteLegs(ids))).toEqual({ track_ids: ids, leg_directions: null });
+  });
+
+  it("clears the prior direction when removing the reversed occurrence of a repeated track", () => {
+    const id = DAVIES_LOWER.track_id;
+    const legs = selectRouteLegs([id, id], [true, null]);
+    expect(routeLegFields(removeRouteTrackAt(legs, 0))).toEqual({
+      track_ids: [id],
+      leg_directions: null,
+    });
+  });
+
   it("chains tracks locally, auto-orients reversed legs, aggregates safety/suitability, and exports GPX 1.1 & GeoJSON", () => {
     const analysis = planRouteOffline(
       [DAVIES_LOWER, DAVIES_RIDGE_REVERSED],

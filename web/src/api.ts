@@ -1024,6 +1024,15 @@ export async function exportPlannedRoute(
     format
   );
 
+  // During a replan the displayed geometry can still belong to the previous leg order.
+  const cachedAnalysis = offlineFallbackAnalysis &&
+    payload.track_ids.length === offlineFallbackAnalysis.track_ids.length &&
+    payload.track_ids.every((id, index) =>
+      id === offlineFallbackAnalysis.track_ids[index] &&
+      (payload.leg_directions?.[index] ?? null) ===
+        (offlineFallbackAnalysis.leg_directions?.[index] ?? null)
+    ) ? offlineFallbackAnalysis : null;
+
   const exportOffline = (analysis: PlannedRouteAnalysis): void => {
     signal?.throwIfAborted();
     if (format === "gpx") {
@@ -1043,7 +1052,7 @@ export async function exportPlannedRoute(
 
   if (shouldPreferOfflinePack()) {
     const offline =
-      offlineFallbackAnalysis ?? (await planRouteFromOfflineStore(payload));
+      cachedAnalysis ?? (await planRouteFromOfflineStore(payload));
     if (offline) {
       exportOffline(offline);
       return;
@@ -1077,7 +1086,7 @@ export async function exportPlannedRoute(
       throw err;
     }
     const offline =
-      offlineFallbackAnalysis ?? (await planRouteFromOfflineStore(payload));
+      cachedAnalysis ?? (await planRouteFromOfflineStore(payload));
     if (offline) {
       exportOffline(offline);
       return;

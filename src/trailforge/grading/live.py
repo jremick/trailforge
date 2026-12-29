@@ -24,7 +24,7 @@ from typing import Any, Final, Literal
 import httpx
 import numpy as np
 from pydantic import BaseModel, Field
-from sqlalchemy import Text, bindparam, func, select, text, update
+from sqlalchemy import Text, bindparam, func, select, text, true, update
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
@@ -898,7 +898,8 @@ def get_obstacle_hotspots_geojson(
         .where(
             TrackSegment.is_active.is_(True),
             TrackSegment.is_vehicular.is_(True),
-            TrackSegmentGrade.is_obstacle_hotspot.is_(True),
+            # Match the PostgreSQL partial index in migration 0008.
+            TrackSegmentGrade.is_obstacle_hotspot == true(),
             TrackSegmentGrade.sample_count >= MIN_PUBLIC_CONTRIBUTORS,
             TrackSegmentGrade.live_breakdown["version"].astext == LIVE_FORMULA_VERSION,
         )

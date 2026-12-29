@@ -28,7 +28,7 @@ from trailforge.api.packs import router as packs_router
 from trailforge.auth.dependencies import require_admin
 from trailforge.auth.security import create_access_token, hash_password
 from trailforge.config import get_settings
-from trailforge.db.models import OfflinePack, TrackSegment, TrackSegmentGrade, User
+from trailforge.db.models import ConditionReport, OfflinePack, TrackSegment, TrackSegmentGrade, User
 from trailforge.db.session import get_db
 from trailforge.feeds.sync import sync_from_fixtures
 from trailforge.ingestion.connectors.fixtures import load_corridor_fixtures
@@ -713,7 +713,7 @@ def test_sharded_v2_hash_vectors_shard_endpoint_security_and_r2_manifest_flags(
             assert alps["shard_hash"] == "fnv1a32"
             assert (
                 alps["shards_base_url"]
-                == "https://tiles.example.test/packs/australian-alps/static_v2/shards"
+                == "https://tiles.example.test/packs/australian-alps/static_v3/shards"
             )
             assert alps["bundle_url"] is None
             assert alps["bundle_size_bytes"] == 0
@@ -879,5 +879,100 @@ def test_sharded_v2_pack_build_static_only_no_bundle_and_shard_api(
                 )
                 assert client.get("/api/packs/australian-alps/bundle.tar.gz").status_code == 404
             app.dependency_overrides.clear()
+    finally:
+        _truncate_all(postgis_engine)
+
+
+@pytest.mark.integration
+def test_public_packs_exclude_reports_and_retire_previously_attributed_downloads(
+    postgis_engine: Engine,
+    fixtures_dir: Path,
+    tmp_path: Path,
+) -> None:
+    _truncate_all(postgis_engine)
+    try:
+        with Session(postgis_engine) as session:
+            ingest_corridor_dataset(session, load_corridor_fixtures(fixtures_dir), commit=True)
+            sync_from_fixtures(session, fixtures_dir / "closures_sample.json")
+            segment = session.scalars(
+                select(TrackSegment)
+                .where(
+                    TrackSegment.name == "Davies Plain Track Lower",
+                    TrackSegment.is_active.is_(True),
+                )
+                .limit(1)
+            ).one()
+            owner = User(
+                email="fixture@reports.example",
+                display_name="Ridge Reviewer",
+                password_hash="unusable",
+            )
+            session.add(owner)
+            session.flush()
+            report = ConditionReport(
+                user_id=owner.id,
+                track_id=segment.track_id,
+                segment_id=segment.segment_id,
+                report_type="locked_gate",
+                description="Private pack regression marker",
+                photo_url="/api/reports/photos/fixture-only.jpg",
+                geom="SRID=4326;POINT(148.12 -36.566)",
+            )
+            session.add(report)
+            session.commit()
+            region_id = "australian-alps"
+            markers = (str(report.id), owner.display_name, report.description, report.photo_url)
+            live = build_regional_pack(session, region_id, tmp_path, skip_tiles=True, sharded=False)
+            live_snapshot = json.loads(live.snapshot_path.read_text())
+            assert all(value in json.dumps(live_snapshot["reports"]) for value in markers)
+            track = next(t for t in live_snapshot["tracks"] if t["track_id"] == segment.track_id)
+            assert track["community_gate_warnings"] and track["condition_reports"]
+
+            for sharded in (False, True):
+                result = build_regional_pack(
+                    session,
+                    region_id,
+                    tmp_path,
+                    skip_tiles=True,
+                    sharded=sharded,
+                    static_only=True,
+                )
+                snapshot = json.loads(result.snapshot_path.read_text())
+                assert snapshot["reports"] == [] and result.manifest.counts["reports"] == 0
+                assert snapshot["closures"] and snapshot["tracks"]
+                if not sharded:
+                    assert all(
+                        not t["community_gate_warnings"] and not t["condition_reports"]
+                        for t in snapshot["tracks"]
+                    )
+                assert result.bundle_path is not None
+                with tarfile.open(result.bundle_path) as archive:
+                    for member in archive.getmembers():
+                        if not member.isfile():
+                            continue
+                        source = archive.extractfile(member)
+                        assert source is not None
+                        body = source.read()
+                        if member.name.endswith(".json.gz"):
+                            body = gzip.decompress(body)
+                        assert all(marker.encode() not in body for marker in markers), member.name
+
+            # Files left on disk by the retired policy must no longer be served.
+            manifest_file = result.pack_dir / MANIFEST_FILENAME
+            manifest = json.loads(manifest_file.read_text())
+            manifest["community_telemetry_policy"] = "static_v2"
+            manifest_file.write_text(json.dumps(manifest))
+            app = _build_test_app()
+            app.dependency_overrides[get_db] = lambda: session
+            app.dependency_overrides[get_packs_dir_dep] = lambda: tmp_path
+            with TestClient(app) as client:
+                for resource in (
+                    "manifest.json",
+                    "snapshot.json",
+                    "shards/tracks_00.json.gz",
+                    "bundle.tar.gz",
+                ):
+                    assert (result.pack_dir / resource).is_file()
+                    assert client.get(f"/api/packs/{region_id}/{resource}").status_code == 404
     finally:
         _truncate_all(postgis_engine)

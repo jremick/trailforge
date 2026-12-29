@@ -115,6 +115,7 @@ from trailforge.routes.planner import (
     TrackNotFoundError,
     build_gridforge_cli,
     plan_route_with_geometry,
+    retain_leg_directions,
     slugify_route_name,
     summarize_saved_routes,
 )
@@ -211,6 +212,12 @@ def _build_all_tool_definitions() -> list[types.Tool]:
         "description": (
             "Vehicle capability class override (AWD, Stock 4WD, Touring 4WD, Modified 4WD)."
         ),
+    }
+    leg_directions_schema = {
+        "type": ["array", "null"],
+        "items": {"type": ["boolean", "null"]},
+        "maxItems": MAX_ROUTE_TRACKS,
+        "description": "One per track: true for reverse, false for forward, null for automatic.",
     }
     bbox_schema: dict[str, Any] = {
         "type": "array",
@@ -330,6 +337,7 @@ def _build_all_tool_definitions() -> list[types.Tool]:
                 "type": "object",
                 "required": ["track_ids"],
                 "properties": {
+                    "leg_directions": leg_directions_schema,
                     "track_ids": {
                         "type": "array",
                         "items": {"type": "string", "maxLength": 64},
@@ -438,6 +446,7 @@ def _build_all_tool_definitions() -> list[types.Tool]:
                 "type": "object",
                 "required": ["track_ids"],
                 "properties": {
+                    "leg_directions": leg_directions_schema,
                     "track_ids": {
                         "type": "array",
                         "items": {"type": "string", "maxLength": 64},
@@ -523,6 +532,7 @@ def _build_all_tool_definitions() -> list[types.Tool]:
                 "type": "object",
                 "required": ["track_ids"],
                 "properties": {
+                    "leg_directions": leg_directions_schema,
                     "track_ids": {
                         "type": "array",
                         "items": {"type": "string", "maxLength": 64},
@@ -614,6 +624,7 @@ def _build_all_tool_definitions() -> list[types.Tool]:
                 "required": ["name", "track_ids"],
                 "properties": {
                     "name": {"type": "string", "minLength": 1, "maxLength": 160},
+                    "leg_directions": leg_directions_schema,
                     "track_ids": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -1997,6 +2008,7 @@ def _tool_plan_route(
             analysis, _oriented = plan_route_with_geometry(
                 db,
                 track_ids,
+                leg_directions=args.get("leg_directions"),
                 vehicle_class=cap_class if args.get("vehicle_class") else None,
                 vehicle_profile=profile,
                 waypoints=waypoints,
@@ -2513,7 +2525,9 @@ def _tool_export_route_file(db: Session, args: dict[str, Any]) -> types.CallTool
     waypoints = _parse_waypoints_arg(args.get("waypoints"))
 
     try:
-        analysis, oriented = plan_route_with_geometry(db, track_ids, waypoints=waypoints, name=name)
+        analysis, oriented = plan_route_with_geometry(
+            db, track_ids, leg_directions=args.get("leg_directions"), waypoints=waypoints, name=name
+        )
     except TrackNotFoundError as exc:
         raise ValueError(str(exc)) from exc
 
@@ -2530,11 +2544,20 @@ def _tool_export_route_file(db: Session, args: dict[str, Any]) -> types.CallTool
 
     size_bytes = len(content_str.encode("utf-8"))
     inlined = size_bytes <= _MAX_INLINE_EXPORT_BYTES
-    export_url = (
-        f"{public_base}/api/tracks/{analysis.track_ids[0]}/export?format={fmt}"
-        if len(analysis.track_ids) == 1
-        else f"{public_base}/api/routes/plan/export?format={fmt}"
-    )
+    direct_track = len(analysis.track_ids) == 1 and not any(analysis.leg_directions or [])
+    if direct_track and not waypoints and not name:
+        export_url = f"{public_base}/api/tracks/{analysis.track_ids[0]}/export?format={fmt}"
+        export_method = "GET"
+        export_body = None
+    else:
+        export_url = f"{public_base}/api/routes/plan/export?format={fmt}"
+        export_method = "POST"
+        export_body = {
+            "track_ids": analysis.track_ids,
+            "leg_directions": analysis.leg_directions,
+            "name": name,
+            "waypoints": [wp.model_dump() for wp in waypoints],
+        }
     deep_link = build_route_deep_link(public_base, analysis.track_ids)
     attrs = build_mcp_attributions(analysis.states or ["VIC", "NSW"])
 
@@ -2546,16 +2569,19 @@ def _tool_export_route_file(db: Session, args: dict[str, Any]) -> types.CallTool
         "inlined": inlined,
         "content": content_str if inlined else None,
         "export_url": export_url,
+        "export_method": export_method,
+        "export_body": export_body,
         "deep_link_url": deep_link,
         "gridforge_cli": analysis.gridforge_cli,
         "track_ids": analysis.track_ids,
+        "leg_directions": analysis.leg_directions,
         "attributions": attrs,
     }
 
     lines = [
         f"### Route Export: `{filename}` ({size_bytes:,} bytes)",
         f"- **Format:** `{fmt}` (`{media_type}`)",
-        f"- **Direct Export Endpoint:** {export_url}",
+        f"- **Export Endpoint:** {export_method} {export_url}",
         f"- **TrailForge Deep Link:** {deep_link}",
         f"- **GridForge 300 DPI Print CLI:**\n```bash\n{analysis.gridforge_cli}\n```",
     ]
@@ -2567,7 +2593,7 @@ def _tool_export_route_file(db: Session, args: dict[str, Any]) -> types.CallTool
     else:
         lines.append(
             f"\nFile exceeds 120 KB inline threshold ({size_bytes:,} bytes); "
-            f"fetch directly via `{export_url}`."
+            "use the method, URL and JSON body in structuredContent to download the full file."
         )
     text = "\n".join(lines) + format_attribution_markdown(attrs)
 
@@ -2857,6 +2883,7 @@ def _tool_list_my_saved_routes(db: Session) -> types.CallToolResult:
                     "name": r.name,
                     "notes": r.notes,
                     "track_ids": tids,
+                    "leg_directions": r.leg_directions,
                     "vehicle_class": r.vehicle_class,
                     "leg_count": stats["leg_count"],
                     "total_length_m": stats["total_length_m"],
@@ -2876,6 +2903,7 @@ def _tool_list_my_saved_routes(db: Session) -> types.CallToolResult:
                     "name": r.name,
                     "notes": r.notes,
                     "track_ids": tids,
+                    "leg_directions": r.leg_directions,
                     "vehicle_class": r.vehicle_class,
                     "leg_count": len(tids),
                     "deep_link_url": deep_link,
@@ -3058,20 +3086,7 @@ def _tool_save_planned_route(db: Session, args: dict[str, Any]) -> types.CallToo
         .limit(1)
     ).scalar_one_or_none()
 
-    # Validate route tracks & build analysis ONCE before persisting (reused below)
-    try:
-        validated_analysis, _ = plan_route_with_geometry(
-            db,
-            cleaned_ids,
-            vehicle_class=vc_norm,
-            vehicle_profile=active_profile,
-            waypoints=waypoints,
-            name=name,
-        )
-    except TrackNotFoundError as exc:
-        raise ValueError(str(exc)) from exc
-
-    now = datetime.now(UTC)
+    route = None
     route_id_raw = str(args.get("route_id") or "").strip() or None
     if route_id_raw is not None:
         try:
@@ -3081,13 +3096,34 @@ def _tool_save_planned_route(db: Session, args: dict[str, Any]) -> types.CallToo
         route = db.execute(
             select(PlannedRoute)
             .where(PlannedRoute.id == rid, PlannedRoute.user_id == auth_ctx.user.id)
-            .limit(1)
+            .with_for_update()
         ).scalar_one_or_none()
         if route is None:
             raise ValueError("Planned route not found or not owned by caller")
+    directions = args.get("leg_directions")
+    if route is not None and "leg_directions" not in args:
+        directions = retain_leg_directions(route.track_ids, route.leg_directions, cleaned_ids)
+
+    # Validate route tracks & build analysis ONCE before persisting (reused below)
+    try:
+        validated_analysis, _ = plan_route_with_geometry(
+            db,
+            cleaned_ids,
+            leg_directions=directions,
+            vehicle_class=vc_norm,
+            vehicle_profile=active_profile,
+            waypoints=waypoints,
+            name=name,
+        )
+    except TrackNotFoundError as exc:
+        raise ValueError(str(exc)) from exc
+
+    now = datetime.now(UTC)
+    if route is not None:
         route.name = name
         route.notes = notes
         route.track_ids = cleaned_ids
+        route.leg_directions = directions
         route.waypoints_json = [wp.model_dump() for wp in waypoints]
         route.vehicle_class = vc_norm
         route.updated_at = now
@@ -3099,6 +3135,7 @@ def _tool_save_planned_route(db: Session, args: dict[str, Any]) -> types.CallToo
             name=name,
             notes=notes,
             track_ids=cleaned_ids,
+            leg_directions=directions,
             waypoints_json=[wp.model_dump() for wp in waypoints],
             vehicle_class=vc_norm,
             created_at=now,

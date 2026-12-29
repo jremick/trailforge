@@ -1313,6 +1313,16 @@ class UnmappedTrackCandidate(Base):
     )
 
 
+class PendingReportPhotoPurge(Base):
+    """A generated attachment filename queued for removal on the API uploads volume."""
+
+    __tablename__ = "pending_report_photo_purges"
+    filename: Mapped[str] = mapped_column(Text, primary_key=True)
+    retry_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class ConditionReport(Base):
     """Structured community hazard, bog hole, gate, and track-clear reports."""
 
@@ -1510,6 +1520,10 @@ class PlannedRoute(Base):
             "vehicle_class IN ('AWD','Stock 4WD','Touring 4WD','Modified 4WD')",
             name="vehicle_class_valid",
         ),
+        CheckConstraint(
+            "cardinality(leg_directions) = jsonb_array_length(track_ids)",
+            name="leg_directions_aligned",
+        ),
         Index("ix_planned_routes_user_id", "user_id"),
     )
 
@@ -1522,6 +1536,7 @@ class PlannedRoute(Base):
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     track_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    leg_directions: Mapped[list[bool | None] | None] = mapped_column(ARRAY(Boolean), nullable=True)
     waypoints_json: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )

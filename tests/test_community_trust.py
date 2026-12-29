@@ -453,7 +453,7 @@ def test_mcp_list_regions_and_packs_hides_stale_and_invalidated_packs() -> None:
             snapshot_json_path="snapshot.json",
             size_bytes=2048,
             status="ready",
-            community_telemetry_policy="static_v1",
+            community_telemetry_policy="static_v2",
         ),
         OfflinePack(
             pack_id=regions[2].region_id,

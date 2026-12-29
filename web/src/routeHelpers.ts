@@ -67,6 +67,29 @@ export function dedupeRouteTrackIds(trackIds: readonly string[]): string[] {
   return out;
 }
 
+export interface RouteLegSelection {
+  trackId: string;
+  direction: boolean | null;
+}
+
+export function selectRouteLegs(
+  trackIds: readonly string[],
+  directions?: readonly (boolean | null)[] | null
+): RouteLegSelection[] {
+  if (directions && directions.length !== trackIds.length) {
+    throw new Error("Each route leg must have a direction or use automatic routing");
+  }
+  return trackIds.map((trackId, index) => ({ trackId, direction: directions?.[index] ?? null }));
+}
+
+export function routeLegFields(legs: readonly RouteLegSelection[]) {
+  const track_ids = legs.map(leg => leg.trackId);
+  // Omitting directions on PATCH makes the server preserve the old editor's choices.
+  return legs.some(leg => leg.direction !== null)
+    ? { track_ids, leg_directions: legs.map(leg => leg.direction) }
+    : { track_ids, leg_directions: null };
+}
+
 export function addRouteTrackId(
   trackIds: readonly string[],
   trackId: string,
@@ -90,10 +113,10 @@ export function addRouteTrackId(
   return { trackIds: [...trackIds, clean], added: true };
 }
 
-export function removeRouteTrackAt(
-  trackIds: readonly string[],
+export function removeRouteTrackAt<T>(
+  trackIds: readonly T[],
   index: number
-): string[] {
+): T[] {
   if (index < 0 || index >= trackIds.length) return [...trackIds];
   return trackIds.filter((_, idx) => idx !== index);
 }
@@ -105,10 +128,10 @@ export function removeRouteTrackId(
   return trackIds.filter((id) => id !== trackId);
 }
 
-export function moveRouteTrackUp(
-  trackIds: readonly string[],
+export function moveRouteTrackUp<T>(
+  trackIds: readonly T[],
   index: number
-): string[] {
+): T[] {
   if (index <= 0 || index >= trackIds.length) return [...trackIds];
   const next = [...trackIds];
   const tmp = next[index - 1]!;
@@ -117,10 +140,10 @@ export function moveRouteTrackUp(
   return next;
 }
 
-export function moveRouteTrackDown(
-  trackIds: readonly string[],
+export function moveRouteTrackDown<T>(
+  trackIds: readonly T[],
   index: number
-): string[] {
+): T[] {
   if (index < 0 || index >= trackIds.length - 1) return [...trackIds];
   const next = [...trackIds];
   const tmp = next[index + 1]!;
@@ -656,6 +679,44 @@ function downsampleProfile(
   return out;
 }
 
+// Match the server's minimum-gap dynamic program, including its forward tie-break.
+// A fixed leg can constrain the best orientation of an earlier automatic leg.
+function chooseLegDirections(lines: CoordTuple[][], legs: RouteLegSelection[]): boolean[] {
+  const headings = [false, true];
+  const forwardTieBreak = 0.001;
+  let costs = headings.map(reverse =>
+    legs[0]!.direction !== null && legs[0]!.direction !== reverse
+      ? Infinity : (reverse ? forwardTieBreak : 0)
+  );
+  const predecessors: boolean[][] = [];
+  for (let index = 1; index < legs.length; index++) {
+    const prev = lines[index - 1]!;
+    const next = lines[index]!;
+    const bestFrom: boolean[] = [];
+    const nextCosts = headings.map(reverse => {
+      const entry = reverse ? next.at(-1) : next[0];
+      const candidates = headings.map(prevReverse => {
+        const exit = prevReverse ? prev[0] : prev.at(-1);
+        const gap = entry && exit
+          ? haversineDistanceM(exit[1]!, exit[0]!, entry[1]!, entry[0]!) : 0;
+        return costs[Number(prevReverse)]! + gap;
+      });
+      const fromReverse = candidates[1]! < candidates[0]!;
+      bestFrom.push(fromReverse);
+      if (legs[index]!.direction !== null && legs[index]!.direction !== reverse) return Infinity;
+      return candidates[Number(fromReverse)]! + (reverse ? forwardTieBreak : 0);
+    });
+    predecessors.push(bestFrom);
+    costs = nextCosts;
+  }
+  const flags = Array<boolean>(legs.length);
+  flags[legs.length - 1] = costs[1]! < costs[0]!;
+  for (let index = legs.length - 2; index >= 0; index--) {
+    flags[index] = predecessors[index]![Number(flags[index + 1])]!;
+  }
+  return flags;
+}
+
 /**
  * Pure offline multi-track route planner that stitches downloaded pack tracks
  * end-to-end, auto-orients legs to minimize jump distances, flags gaps > 100 m,
@@ -692,67 +753,11 @@ export function planRouteOffline(
       : `${ordered[0]!.name} → ${ordered[ordered.length - 1]!.name}`);
 
   const rawCoordsPerLeg = ordered.map((t) => extractTrackCoordinates(t));
-  const orientedCoords: CoordTuple[][] = [];
-  const reversedFlags: boolean[] = new Array<boolean>(ordered.length).fill(false);
-
-  // Auto-orient legs to minimize end-to-start jump distance
-  if (ordered.length === 1) {
-    orientedCoords.push(rawCoordsPerLeg[0]!);
-  } else {
-    // Pick best orientation for leg 0 relative to leg 1
-    const c0 = rawCoordsPerLeg[0]!;
-    const c1 = rawCoordsPerLeg[1]!;
-    if (c0.length >= 2 && c1.length >= 2) {
-      const s0 = c0[0]!;
-      const e0 = c0[c0.length - 1]!;
-      const s1 = c1[0]!;
-      const e1 = c1[c1.length - 1]!;
-      const fwdMin = Math.min(
-        haversineDistanceM(e0[1]!, e0[0]!, s1[1]!, s1[0]!),
-        haversineDistanceM(e0[1]!, e0[0]!, e1[1]!, e1[0]!)
-      );
-      const revMin = Math.min(
-        haversineDistanceM(s0[1]!, s0[0]!, s1[1]!, s1[0]!),
-        haversineDistanceM(s0[1]!, s0[0]!, e1[1]!, e1[0]!)
-      );
-      if (revMin + 1 < fwdMin) {
-        orientedCoords.push([...c0].reverse());
-        reversedFlags[0] = true;
-      } else {
-        orientedCoords.push(c0);
-      }
-    } else {
-      orientedCoords.push(c0);
-    }
-
-    for (let i = 1; i < ordered.length; i += 1) {
-      const prevLine = orientedCoords[i - 1]!;
-      const currLine = rawCoordsPerLeg[i]!;
-      if (prevLine.length >= 1 && currLine.length >= 2) {
-        const prevEnd = prevLine[prevLine.length - 1]!;
-        const dStart = haversineDistanceM(
-          prevEnd[1]!,
-          prevEnd[0]!,
-          currLine[0]![1]!,
-          currLine[0]![0]!
-        );
-        const dEnd = haversineDistanceM(
-          prevEnd[1]!,
-          prevEnd[0]!,
-          currLine[currLine.length - 1]![1]!,
-          currLine[currLine.length - 1]![0]!
-        );
-        if (dEnd + 1 < dStart) {
-          orientedCoords.push([...currLine].reverse());
-          reversedFlags[i] = true;
-        } else {
-          orientedCoords.push(currLine);
-        }
-      } else {
-        orientedCoords.push(currLine);
-      }
-    }
-  }
+  const selections = selectRouteLegs(trackIds, request.leg_directions);
+  const reversedFlags = chooseLegDirections(rawCoordsPerLeg, selections);
+  const orientedCoords = rawCoordsPerLeg.map((line, index) =>
+    reversedFlags[index] ? [...line].reverse() : line
+  );
 
   let totalLengthM = 0;
   let totalEstDurationMin = 0;
@@ -1052,6 +1057,7 @@ export function planRouteOffline(
   const partial: PlannedRouteAnalysis = {
     name: routeName,
     track_ids: trackIds,
+    leg_directions: request.leg_directions,
     waypoints: request.waypoints ?? [],
     total_length_m: Math.round(totalLengthM),
     est_duration_min: Math.max(1, Math.round(totalEstDurationMin)),

@@ -172,6 +172,9 @@ import {
   moveRouteTrackDown,
   moveRouteTrackUp,
   removeRouteTrackAt,
+  routeLegFields,
+  selectRouteLegs,
+  type RouteLegSelection,
 } from "./routeHelpers";
 import { buildTripExportUrl, getTripId } from "./tripsHelpers";
 import {
@@ -464,7 +467,10 @@ class TrailForgeApp {
   private routeName = "";
   private routeNotes = "";
   private activeSavedRouteId: string | null = null;
-  private routeTrackIds: string[] = [];
+  private routeLegs: RouteLegSelection[] = [];
+  private get routeTrackIds(): string[] {
+    return this.routeLegs.map(leg => leg.trackId);
+  }
   private routeWaypoints: RouteWaypointInput[] = [];
   private routeAnalysis: PlannedRouteAnalysis | null = null;
   private routeLoading = false;
@@ -509,7 +515,7 @@ class TrailForgeApp {
       this.urlRigClass = this.initialUrlState.rigClass;
     }
     if (this.initialUrlState.routeTrackIds.length > 0) {
-      this.routeTrackIds = [...this.initialUrlState.routeTrackIds];
+      this.routeLegs = selectRouteLegs(this.initialUrlState.routeTrackIds);
       this.urlRouteTrackIds = [...this.initialUrlState.routeTrackIds];
     }
 
@@ -1908,7 +1914,7 @@ class TrailForgeApp {
                 this.routeNotes = notes;
               },
               onMoveLegUp: (idx) => {
-                this.routeTrackIds = moveRouteTrackUp(this.routeTrackIds, idx);
+                this.routeLegs = moveRouteTrackUp(this.routeLegs, idx);
                 this.syncUrlState(
                   { routeTrackIds: [...this.routeTrackIds] },
                   "replace"
@@ -1916,7 +1922,7 @@ class TrailForgeApp {
                 void this.recomputePlannedRoute(false);
               },
               onMoveLegDown: (idx) => {
-                this.routeTrackIds = moveRouteTrackDown(this.routeTrackIds, idx);
+                this.routeLegs = moveRouteTrackDown(this.routeLegs, idx);
                 this.syncUrlState(
                   { routeTrackIds: [...this.routeTrackIds] },
                   "replace"
@@ -1924,7 +1930,7 @@ class TrailForgeApp {
                 void this.recomputePlannedRoute(false);
               },
               onRemoveLeg: (idx) => {
-                this.routeTrackIds = removeRouteTrackAt(this.routeTrackIds, idx);
+                this.routeLegs = removeRouteTrackAt(this.routeLegs, idx);
                 this.syncUrlState(
                   { routeTrackIds: [...this.routeTrackIds] },
                   "replace"
@@ -2192,7 +2198,7 @@ class TrailForgeApp {
   private clearPlannedRoute(): void {
     this.routePlanAbort?.abort();
     this.routePlanAbort = null;
-    this.routeTrackIds = [];
+    this.routeLegs = [];
     this.routeWaypoints = [];
     this.routeAnalysis = null;
     this.routeName = "";
@@ -2225,7 +2231,7 @@ class TrailForgeApp {
       return;
     }
 
-    this.routeTrackIds = res.trackIds;
+    this.routeLegs.push({ trackId: res.trackIds[res.trackIds.length - 1]!, direction: null });
     this.routeError = null;
     this.syncUrlState({ routeTrackIds: [...this.routeTrackIds] }, "replace");
     this.syncRoutePlannerUiState();
@@ -2251,7 +2257,7 @@ class TrailForgeApp {
       this.user && this.vehicles.length > 0 ? undefined : rig.vehicleClass;
     return {
       name: this.routeName.trim() || undefined,
-      track_ids: [...this.routeTrackIds],
+      ...routeLegFields(this.routeLegs),
       vehicle_class: queryVehicleClass,
       waypoints: this.routeWaypoints.length > 0 ? this.routeWaypoints : undefined,
     };
@@ -2386,7 +2392,7 @@ class TrailForgeApp {
       const input = {
         name: finalName,
         notes: this.routeNotes.trim() || null,
-        track_ids: [...this.routeTrackIds],
+        ...routeLegFields(this.routeLegs),
         waypoints: [...this.routeWaypoints],
         vehicle_class: rig.vehicleClass,
       };
@@ -2432,7 +2438,7 @@ class TrailForgeApp {
       this.activeSavedRouteId = getSavedRouteId(loaded);
       this.routeName = loaded.name;
       this.routeNotes = loaded.notes ?? "";
-      this.routeTrackIds = [...(loaded.track_ids ?? [])];
+      this.routeLegs = selectRouteLegs(loaded.track_ids ?? [], loaded.leg_directions);
       this.routeWaypoints = getSavedRouteWaypoints(loaded);
       this.syncUrlState({ routeTrackIds: [...this.routeTrackIds] }, "replace");
       this.setPrivateMapFocus();
@@ -3946,7 +3952,7 @@ class TrailForgeApp {
       }
 
       if (state.routeTrackIds.length > 0) {
-        this.routeTrackIds = [...state.routeTrackIds];
+        this.routeLegs = selectRouteLegs(state.routeTrackIds);
         this.openRoutePlanner();
         void this.recomputePlannedRoute(state.lat === null);
       } else if (state.trackId) {

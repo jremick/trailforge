@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--static-only",
         action="store_true",
-        help="Exclude community-trip telemetry from a pack intended for public CDN hosting.",
+        help="Exclude user reports and community-trip telemetry from packs for public CDN hosting.",
     )
     format_group = parser.add_mutually_exclusive_group()
     format_group.add_argument(

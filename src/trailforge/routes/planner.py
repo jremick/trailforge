@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
@@ -218,6 +218,7 @@ class PlannedRouteAnalysis(BaseModel):
 
     name: str
     track_ids: list[str]
+    leg_directions: list[bool | None] | None = None
     states: list[str] = Field(default_factory=list)
     total_length_m: float
     est_duration_min: float
@@ -338,8 +339,21 @@ def haversine_m(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
     return _EARTH_RADIUS_M * c
 
 
+def retain_leg_directions(
+    old_ids: Sequence[str], old_directions: list[bool | None] | None, new_ids: Sequence[str]
+) -> list[bool | None] | None:
+    """Preserve previously selected directions when an older editor sends only track IDs."""
+    if old_directions is None:
+        return None
+    by_track: dict[str, deque[bool | None]] = defaultdict(deque)
+    for track_id, direction in zip(old_ids, old_directions, strict=True):
+        by_track[track_id].append(direction)
+    return [by_track[tid].popleft() if by_track[tid] else None for tid in new_ids]
+
+
 def optimize_leg_orientations(
     leg_endpoints: Sequence[tuple[tuple[float, float], tuple[float, float]] | None],
+    leg_directions: Sequence[bool | None] | None = None,
 ) -> tuple[list[bool], list[float]]:
     """Choose per-leg forward/reverse flags minimizing total end-to-start jump distance.
 
@@ -347,20 +361,30 @@ def optimize_leg_orientations(
     start connects to leg 1. Ties break toward forward (`reversed=False`).
     """
     n = len(leg_endpoints)
+    if leg_directions is None:
+        leg_directions = [None] * n
+    if len(leg_directions) != n or any(
+        v is not None and type(v) is not bool for v in leg_directions
+    ):
+        raise ValueError("leg_directions must contain one boolean or null per track")
     if n == 0:
         return [], []
-    if n == 1:
-        return [False], [0.0]
 
     # Tiny penalty per reversed leg so equal-distance paths preserve canonical forward direction
     rev_tiebreak = 1e-3
     dp: list[list[float]] = [[0.0, rev_tiebreak] for _ in range(n)]
     backptr: list[list[int]] = [[0, 0] for _ in range(n)]
 
+    if leg_directions[0] is not None:
+        dp[0][int(not leg_directions[0])] = math.inf
+
     for i in range(1, n):
         prev_ep = leg_endpoints[i - 1]
         curr_ep = leg_endpoints[i]
         for curr_r in (0, 1):
+            if leg_directions[i] is not None and curr_r != leg_directions[i]:
+                dp[i][curr_r] = math.inf
+                continue
             best_cost = math.inf
             best_prev = 0
             for prev_r in (0, 1):
@@ -725,6 +749,7 @@ def plan_route_with_geometry(
     session: Session,
     track_ids: Sequence[str],
     *,
+    leg_directions: Sequence[bool | None] | None = None,
     vehicle_class: str | None = None,
     vehicle_profile: VehicleProfile | None = None,
     waypoints: Sequence[RouteWaypoint | dict[str, Any]] | None = None,
@@ -735,6 +760,7 @@ def plan_route_with_geometry(
         return _plan_route_with_geometry_impl(
             session,
             track_ids,
+            leg_directions=leg_directions,
             vehicle_class=vehicle_class,
             vehicle_profile=vehicle_profile,
             waypoints=waypoints,
@@ -1051,6 +1077,7 @@ def _assemble_route_legs(
     cleaned_ids: Sequence[str],
     ctx: _RouteContext,
     norm_waypoints: Sequence[RouteWaypoint],
+    leg_directions: Sequence[bool | None] | None,
 ) -> _AssembledLegs:
     leg_endpoints: list[tuple[tuple[float, float], tuple[float, float]] | None] = []
     for tid in cleaned_ids:
@@ -1060,7 +1087,7 @@ def _assemble_route_legs(
         else:
             leg_endpoints.append(None)
 
-    reversals, gaps_from_prev = optimize_leg_orientations(leg_endpoints)
+    reversals, gaps_from_prev = optimize_leg_orientations(leg_endpoints, leg_directions)
 
     legs: list[RouteLegSummary] = []
     leg_gaps: list[RouteLegGap] = []
@@ -1608,6 +1635,7 @@ def _plan_route_with_geometry_impl(
     session: Session,
     track_ids: Sequence[str],
     *,
+    leg_directions: Sequence[bool | None] | None = None,
     vehicle_class: str | None = None,
     vehicle_profile: VehicleProfile | None = None,
     waypoints: Sequence[RouteWaypoint | dict[str, Any]] | None = None,
@@ -1621,7 +1649,7 @@ def _plan_route_with_geometry_impl(
         name=name,
     )
     ctx = _load_route_context(session, inputs.cleaned_ids, inputs.unique_ids)
-    assembled = _assemble_route_legs(inputs.cleaned_ids, ctx, inputs.norm_waypoints)
+    assembled = _assemble_route_legs(inputs.cleaned_ids, ctx, inputs.norm_waypoints, leg_directions)
     overlays = _load_route_overlays(session, inputs.unique_ids, ctx)
     safety_summary, unbridged_crossings_count, route_wet_risk = _build_route_safety_summary(
         assembled, overlays
@@ -1669,6 +1697,7 @@ def _plan_route_with_geometry_impl(
     analysis = PlannedRouteAnalysis(
         name=route_name,
         track_ids=inputs.cleaned_ids,
+        leg_directions=list(leg_directions) if leg_directions is not None else None,
         states=sorted(assembled.states_set),
         total_length_m=round(assembled.cum_dist_m, 1),
         est_duration_min=round(assembled.total_duration_min, 1),
@@ -1886,6 +1915,7 @@ def plan_route(
     session: Session,
     track_ids: Sequence[str],
     *,
+    leg_directions: Sequence[bool | None] | None = None,
     vehicle_class: str | None = None,
     vehicle_profile: VehicleProfile | None = None,
     waypoints: Sequence[RouteWaypoint | dict[str, Any]] | None = None,
@@ -1895,6 +1925,7 @@ def plan_route(
     analysis, _ = plan_route_with_geometry(
         session,
         track_ids,
+        leg_directions=leg_directions,
         vehicle_class=vehicle_class,
         vehicle_profile=vehicle_profile,
         waypoints=waypoints,

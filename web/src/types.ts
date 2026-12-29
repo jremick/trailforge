@@ -338,6 +338,7 @@ export type UserRole = "admin" | "member";
 export type RegistrationMode = "open" | "invite_only" | "closed";
 
 export interface AuthConfigResponse {
+  account_deletion_enabled?: boolean;
   registration_mode: RegistrationMode;
   demo_banner: string;
   allow_anonymous_browsing: boolean;
@@ -560,6 +561,7 @@ export type RuntimeMode =
   | "pwa_browser";
 
 export type MobileRecordingSource =
+  | "native_ios"
   | "pwa"
   | "capacitor_ios"
   | "capacitor_android";
@@ -747,7 +749,10 @@ export interface LiveGradeBreakdown {
   reasons?: string[];
 }
 
+export type RainfallProvenance = "open_meteo" | "override" | "unavailable" | "unknown";
+
 export interface RainfallContext {
+  provenance?: RainfallProvenance;
   source?: string;
   attribution?: string;
   fetched_at?: string | null;
@@ -775,6 +780,9 @@ export interface RainfallSummaryResponse {
   source?: string;
   attribution?: string;
   snapshots?: Array<{
+    provenance?: RainfallProvenance;
+    source?: string;
+    grid_cell_id?: string;
     spatial_cell_key?: string;
     rain_24h_mm?: number;
     rain_72h_mm?: number;
@@ -1236,6 +1244,7 @@ export interface RouteWaypointInput {
 export interface RoutePlanRequest {
   name?: string | null;
   track_ids: string[];
+  leg_directions?: (boolean | null)[] | null;
   vehicle_class?: VehicleCapabilityClass | string | null;
   waypoints?: RouteWaypointInput[];
 }
@@ -1277,6 +1286,7 @@ export interface RouteElevationPoint extends ElevationProfilePoint {
 export interface PlannedRouteAnalysis {
   name: string;
   track_ids: string[];
+  leg_directions?: (boolean | null)[] | null;
   waypoints?: RouteWaypointInput[];
   total_length_m: number;
   est_duration_min: number;
@@ -1310,6 +1320,7 @@ export interface SavedRouteCreateInput {
   name: string;
   notes?: string | null;
   track_ids: string[];
+  leg_directions?: (boolean | null)[] | null;
   waypoints?: RouteWaypointInput[];
   vehicle_class?: VehicleCapabilityClass | string | null;
 }
@@ -1318,6 +1329,7 @@ export interface SavedRouteUpdateInput {
   name?: string;
   notes?: string | null;
   track_ids?: string[];
+  leg_directions?: (boolean | null)[] | null;
   waypoints?: RouteWaypointInput[];
   vehicle_class?: VehicleCapabilityClass | string | null;
 }
@@ -1329,6 +1341,7 @@ export interface SavedRouteItem {
   name: string;
   notes?: string | null;
   track_ids: string[];
+  leg_directions?: (boolean | null)[] | null;
   waypoints?: RouteWaypointInput[];
   waypoints_json?: RouteWaypointInput[];
   vehicle_class?: string | null;

@@ -234,7 +234,7 @@ curl -sSI \
 
 Confirm `HTTP/2 206`, `access-control-allow-origin: https://trails.example.com`, `content-range:`, `accept-ranges: bytes`, and `etag:` appear in the response.
 
-> **Upgrading TrailForge**. Follow the [community telemetry rollout order](../../docs/COMMUNITY_PRIVACY.md) to drain old writers, apply the migrations, publish current `static_v2` regional packs to R2, retire older URLs and refresh device packs.
+> **Upgrading TrailForge**. Follow the [community telemetry rollout order](../../docs/COMMUNITY_PRIVACY.md) to drain old writers, apply the migrations, publish current `static_v3` regional packs to R2, retire older URLs and refresh device packs.
 
 ### 4.3 Create Your First Admin Account & Friend Invite Codes
 

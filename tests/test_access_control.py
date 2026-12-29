@@ -131,6 +131,7 @@ def test_auth_config_endpoint_reflects_mode_and_demo_banner(
                 "registration_mode": mode,
                 "demo_banner": f"Public preview ({mode})",
                 "allow_anonymous_browsing": True,
+                "account_deletion_enabled": True,
             }
     get_settings.cache_clear()
 
@@ -196,32 +197,32 @@ def test_packs_public_base_url_emits_r2_urls_and_default_relative_urls(
     get_settings.cache_clear()
     assert _build_region_summary(region, tmp_path, None)["status"] == "not_built"
     published = OfflinePack(
-        status="ready", version="test", community_telemetry_policy="static_v2",
+        status="ready", version="test", community_telemetry_policy="static_v3",
     )
     r2_summary = _build_region_summary(region, tmp_path, published)
     assert r2_summary["status"] == "ready"
-    prefix = "https://packs.example.com/australian-alps/static_v2"
+    prefix = "https://packs.example.com/australian-alps/static_v3"
     assert r2_summary["manifest_url"] == f"{prefix}/manifest.json"
     assert r2_summary["snapshot_url"] == f"{prefix}/snapshot.json"
     assert r2_summary["bundle_url"] == f"{prefix}/bundle.tar.gz"
     assert r2_summary["vector_pmtiles_url"] == f"{prefix}/vector.pmtiles"
     assert r2_summary["terrain_pmtiles_url"] == f"{prefix}/terrain.pmtiles"
 
-    # Even when a valid local static_v2 manifest exists on disk (e.g. Railway /data/packs),
+    # Even when a valid local static_v3 manifest exists on disk (e.g. Railway /data/packs),
     # R2 URLs win over local paths.
     alps_dir = tmp_path / "australian-alps"
     _write_local_manifest(
         alps_dir,
         version="2026.11.27",
         generated_at="2026-11-27T00:00:00Z",
-        policy="static_v2",
+        policy="static_v3",
     )
     hybrid_summary = _build_region_summary(region, tmp_path, published)
     assert hybrid_summary["status"] == "ready"
     assert hybrid_summary["manifest_url"] == f"{prefix}/manifest.json"
     assert hybrid_summary["vector_pmtiles_url"] == f"{prefix}/vector.pmtiles"
 
-    # Local-only catalog serves current static_v2 manifests and rejects retired static_v1 ones.
+    # Local-only catalog serves current static_v3 manifests and rejects retired static_v2 ones.
     monkeypatch.delenv("PACKS_PUBLIC_BASE_URL", raising=False)
     get_settings.cache_clear()
     assert _build_region_summary(region, tmp_path, None)["status"] == "ready"
@@ -229,19 +230,19 @@ def test_packs_public_base_url_emits_r2_urls_and_default_relative_urls(
         alps_dir,
         version="2026.11.20",
         generated_at="2026-11-20T00:00:00Z",
-        policy="static_v1",
+        policy="static_v2",
         vector_available=True,
     )
     assert _build_region_summary(region, tmp_path, None)["status"] == "not_built"
 
-    # Stale legacy local manifest is ignored and falls back to the published static_v2 R2 record
+    # Stale legacy local manifest is ignored and falls back to the published static_v3 R2 record
     monkeypatch.setenv("PACKS_PUBLIC_BASE_URL", "https://packs.example.com/")
     get_settings.cache_clear()
     stale_local_summary = _build_region_summary(region, tmp_path, published)
     assert stale_local_summary["status"] == "ready"
     assert stale_local_summary["vector_pmtiles_url"] == f"{prefix}/vector.pmtiles"
     assert stale_local_summary["vector_available"] is False
-    published.community_telemetry_policy = "static_v1"
+    published.community_telemetry_policy = "static_v2"
     assert _build_region_summary(region, tmp_path, published)["status"] == "not_built"
     get_settings.cache_clear()
 
@@ -280,6 +281,7 @@ def test_pack_manifest_is_current_enforces_policy_and_revision() -> None:
 
     assert pack_manifest_is_current(_manifest(STATIC_PACK_TELEMETRY_POLICY), None) is True
     assert pack_manifest_is_current(_manifest(STATIC_PACK_TELEMETRY_POLICY), rev_a) is True
+    assert pack_manifest_is_current(_manifest("static_v2"), None) is False
     assert pack_manifest_is_current(_manifest("static_v1"), None) is False
     assert pack_manifest_is_current(_manifest("live_v2", rev_a), rev_a) is False
     assert pack_manifest_is_current(_manifest(None), None) is False

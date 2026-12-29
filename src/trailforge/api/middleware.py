@@ -1337,7 +1337,9 @@ class UsageAndRateLimitMiddleware:
                 bucket_name = "oauth_dcr"
                 limit = cfg.oauth_dcr_max_per_ip_per_day
                 window_s = _DAY_WINDOW_S
-            elif method == "POST" and normalized_path in AUTH_RATE_LIMIT_PATHS:
+            elif (method == "POST" and normalized_path in AUTH_RATE_LIMIT_PATHS) or (
+                method == "DELETE" and normalized_path == "/api/auth/me"
+            ):
                 bucket_name = "auth"
                 limit = cfg.rate_limit_auth_per_min
             else:

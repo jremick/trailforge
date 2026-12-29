@@ -51,6 +51,7 @@ from trailforge.grading.rainfall import (
     classify_regional_wet_risk,
     compute_segment_wet_adjustment,
     fetch_open_meteo_rainfall,
+    get_rainfall_summary,
     parse_open_meteo_hourly_payload,
     resolve_cell_rainfall,
     spatial_cell_key,
@@ -190,8 +191,56 @@ def test_open_meteo_mocked_http_parsing_and_attribution() -> None:
     assert reading.rain_72h_mm == pytest.approx(24.0)
     assert reading.wet_risk_level == "wet"
     assert reading.db_wet_risk_level == "wet"
+    assert reading.provenance == "open_meteo"
     assert reading.attribution == OPEN_METEO_ATTRIBUTION
     assert reading.is_stale is False
+
+
+@pytest.mark.integration
+def test_unknown_dry_fallback_and_genuine_zero_keep_distinct_provenance(
+    postgis_engine: Engine,
+) -> None:
+    now = datetime(2026, 1, 1, 8, tzinfo=UTC)
+    cell, lon, lat = spatial_cell_key(11.5, -80.1)
+    hours = [(now - timedelta(hours=i)).isoformat() for i in range(72)]
+    precip: list[float | None] = [0.0] * 72
+
+    def provider(_request):
+        return httpx.Response(200, json={"hourly": {"time": hours, "precipitation": precip}})
+
+    with (
+        Session(postgis_engine) as session,
+        httpx.Client(transport=httpx.MockTransport(provider)) as client,
+    ):
+        # This transaction is rolled back after the fixture.
+        session.execute(delete(RainfallSnapshot).where(RainfallSnapshot.grid_cell_id == cell))
+        missing = resolve_cell_rainfall(session, lon, lat, now=now)
+        assert (
+            compute_segment_wet_adjustment(missing).rainfall_context["provenance"] == "unavailable"
+        )
+
+        precip[10] = None
+        incomplete = resolve_cell_rainfall(
+            session, lon, lat, now=now, fetch_live=True, client=client
+        )
+        assert incomplete.provenance == "unavailable"
+        precip[10] = 0.0
+        reading = resolve_cell_rainfall(session, lon, lat, now=now, fetch_live=True, client=client)
+        assert reading.provenance == "open_meteo" and reading.rain_72h_mm == 0
+        cached = resolve_cell_rainfall(session, lon, lat, now=now + timedelta(days=1))
+        assert cached.provenance == "open_meteo" and cached.is_stale
+        assert cached.fetched_at == now
+        snapshots = get_rainfall_summary(session, now=now)["snapshots"]
+        assert next(s for s in snapshots if s["grid_cell_id"] == cell)["provenance"] == "open_meteo"
+
+        # Older releases persisted operator overrides and provider responses using
+        # the same source label. A legacy zero must remain ambiguous.
+        stored = session.scalar(
+            select(RainfallSnapshot).where(RainfallSnapshot.grid_cell_id == cell)
+        )
+        stored.source_provider = "open-meteo"
+        session.flush()
+        assert resolve_cell_rainfall(session, lon, lat, now=now).provenance == "unknown"
 
 
 def test_recency_weighting_prioritizes_recent_traversals() -> None:
@@ -593,6 +642,7 @@ def test_postgis_live_grading_rainfall_hotspots_outage_and_api(
             assert track_summary["sample_count"] >= 4
             assert track_summary["vehicle_class_split"]["Touring 4WD"]["count"] > 0
             assert track_summary["rainfall_context"]["wet_risk_level"] == "heavy_rain"
+            assert track_summary["rainfall_context"]["provenance"] == "override"
             assert any(
                 h["segment_id"] == hotspot_seg.segment_id
                 for h in track_summary["obstacle_hotspots"]
@@ -681,6 +731,7 @@ def test_postgis_live_grading_rainfall_hotspots_outage_and_api(
                 rain_json = r_rain.json()
                 assert "Open-Meteo" in rain_json["attribution"]
                 assert rain_json["max_rain_72h_mm"] == pytest.approx(18.5)
+                assert any(s["provenance"] == "override" for s in rain_json["snapshots"])
 
                 build_regional_pack(session, "australian-alps", tmp_path, skip_tiles=True)
                 snapshot_url = "/api/packs/australian-alps/snapshot.json"
@@ -718,7 +769,7 @@ def test_postgis_live_grading_rainfall_hotspots_outage_and_api(
                 static = build_regional_pack(
                     session, "australian-alps", tmp_path, skip_tiles=True, static_only=True
                 )
-                assert static.manifest.community_telemetry_policy == "static_v2"
+                assert static.manifest.community_telemetry_policy == "static_v3"
                 packed = client.get(snapshot_url).json()
                 assert packed["hotspots"]["features"] == []
                 assert all(track["sample_count"] == 0 for track in packed["tracks"])

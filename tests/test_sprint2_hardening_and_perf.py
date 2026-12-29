@@ -6,14 +6,17 @@ import gzip
 import socket
 import uuid
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import Session
 
+from trailforge.api.grading import get_grading_hotspots_geojson
 from trailforge.api.middleware import (
     CookieCSRFMiddleware,
     PathAwareCORSMiddleware,
@@ -47,6 +50,16 @@ def test_track_segment_grade_hotspot_column_sync() -> None:
     assert g.is_obstacle_hotspot is True
     g.live_breakdown = None
     assert g.is_obstacle_hotspot is False
+
+
+def test_hotspot_map_query_matches_partial_index_predicate() -> None:
+    """PostgreSQL cannot infer the migration 0008 predicate from IS TRUE."""
+    db = Mock(spec=Session)
+    db.execute.return_value.all.return_value = []
+    get_grading_hotspots_geojson(Response(), track_id=None, db=db)
+    stmt = db.execute.call_args.args[0]
+    sql = str(stmt.whereclause.compile(dialect=postgresql.dialect()))
+    assert "track_segment_grades.is_obstacle_hotspot = true" in sql
 
 
 def test_validate_resource_indicator_enforces_canonical_mcp_uris() -> None:
