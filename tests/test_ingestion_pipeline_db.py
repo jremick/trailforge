@@ -387,6 +387,23 @@ def test_slice02_corridor_ingestion_v2_reimport_stability_and_read_api(
         gj = r_gj.json()
         assert gj["type"] == "FeatureCollection"
         assert len(gj["features"]) == summary_v1.segments_active
+        viewport = {"bbox": "148.05,-36.68,148.20,-36.55", "limit": 3}
+        first = client.get("/api/tracks/geojson", params=viewport)
+        assert first.json()["features"] == gj["features"][:3]
+        unchanged = client.get("/api/tracks/geojson", params=viewport,
+                               headers={"If-None-Match": first.headers["etag"]})
+        assert unchanged.status_code == 304
+        # Filters must run before limiting, even if the first matching row is late.
+        features = gj["features"]
+        states = [f["properties"]["state"] for f in features]
+        grades = [grades_v1[f["id"]].effective_grade for f in features]
+        for key, values in (("state", states), ("grade", grades)):
+            index = next(i for i, value in enumerate(values) if value != values[0])
+            params = {**viewport, "limit": 1, key: values[index]}
+            result = client.get("/api/tracks/geojson", params=params)
+            assert result.json()["features"] == [features[index]]
+        empty = client.get("/api/tracks/geojson", params={**viewport, "grade": "no-match"})
+        assert empty.json()["features"] == []
 
         # GET /api/pois & /api/parks
         r_pois = client.get("/api/pois")

@@ -23,6 +23,7 @@ from trailforge.api.middleware import (
     SelectiveGZipMiddleware,
 )
 from trailforge.api.packs import _PACK_BUILD_LOCKS, _get_region_build_lock
+from trailforge.api.tracks import get_corridor_tracks_geojson
 from trailforge.auth.oauth import OAuthError, validate_resource_indicator
 from trailforge.config import Settings
 from trailforge.db.models import TrackSegmentGrade
@@ -50,6 +51,25 @@ def test_track_segment_grade_hotspot_column_sync() -> None:
     assert g.is_obstacle_hotspot is True
     g.live_breakdown = None
     assert g.is_obstacle_hotspot is False
+
+
+@pytest.mark.parametrize("limit", [3, 2000])
+def test_viewport_limits_spatial_candidates_before_loading_grade_payloads(limit: int) -> None:
+    db = Mock(spec=Session)
+    db.execute.return_value.all.return_value = []
+    get_corridor_tracks_geojson(
+        Request({"type": "http", "headers": []}), bbox="148.05,-36.68,148.20,-36.55",
+        state="VIC", grade=None, limit=limit, db=db,
+    )
+    sql = str(db.execute.call_args.args[0].compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+    ))
+    # This viewport used to walk the ordered index until timeout even at LIMIT 3.
+    assert "track_segments.is_active = true" in sql
+    before_join = sql.split("LEFT OUTER JOIN track_segment_grades")[0]
+    assert "ST_Intersects(" in before_join and "track_segments.state = 'VIC'" in before_join
+    assert f"LIMIT {limit}" in before_join
+    assert "ORDER BY track_segments.track_id || ''" in before_join
 
 
 def test_hotspot_map_query_matches_partial_index_predicate() -> None:

@@ -11,8 +11,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, func, or_, select, true
+from sqlalchemy.orm import Session, aliased
 
 from trailforge.api.search import (
     _SEARCH_CACHE_MAX_ENTRIES as _SEARCH_CACHE_MAX_ENTRIES,
@@ -786,33 +786,60 @@ def get_corridor_tracks_geojson(
 ) -> Response:
     """Return active canonical graded track segments as a GeoJSON FeatureCollection with ETag."""
     parsed_bbox = _parse_bbox(bbox)
+    segment = TrackSegment
+    if parsed_bbox is not None:
+        west, south, east, north = parsed_bbox
+        envelope = func.ST_MakeEnvelope(west, south, east, north, 4326)
+        # Match ix_track_segments_geom_active and apply all filters before the cap.
+        candidates = select(TrackSegment).where(
+            TrackSegment.is_active == true(), func.ST_Intersects(TrackSegment.geom, envelope)
+        )
+        if state:
+            candidates = candidates.where(TrackSegment.state == state)
+        if grade:
+            candidates = candidates.join(
+                TrackSegmentGrade, TrackSegmentGrade.segment_id == TrackSegment.segment_id
+            ).where(TrackSegmentGrade.effective_grade == grade)
+
+        # For local views PostgreSQL otherwise walks the track-order index, discarding
+        # distant segments. An equivalent text sort lets GiST find nearby rows first.
+        # Keep the ordered index available on wide overviews to avoid a national sort.
+        order_key = (
+            TrackSegment.track_id + ""
+            if (east - west) * (north - south) <= 1.0
+            else TrackSegment.track_id
+        )
+        segment = aliased(TrackSegment, candidates.order_by(
+            order_key, TrackSegment.segment_seq
+        ).limit(limit).subquery("viewport"))
+
     # Project only needed scalar columns (skips heavy elevation_profile_m, source_refs & JSONB)
     stmt = (
         select(
-            TrackSegment.segment_id,
-            TrackSegment.track_id,
-            TrackSegment.segment_seq,
-            TrackSegment.name,
-            TrackSegment.state,
-            TrackSegment.trail_class,
-            TrackSegment.surface_class,
-            TrackSegment.tracktype,
-            TrackSegment.length_m,
-            TrackSegment.elev_min_m,
-            TrackSegment.elev_max_m,
-            TrackSegment.max_slope_deg,
-            TrackSegment.sustained_slope_deg,
-            TrackSegment.is_steep_highlight,
-            TrackSegment.is_above_snowline,
-            TrackSegment.waterway_crossing_count,
-            TrackSegment.has_perennial_crossing,
-            TrackSegment.is_4wd_only,
-            TrackSegment.access_status,
-            TrackSegment.has_gate_barrier,
-            TrackSegment.primary_source,
-            TrackSegment.has_osm_source,
-            TrackSegment.updated_at.label("seg_updated_at"),
-            func.ST_AsGeoJSON(TrackSegment.geom).label("geom_json"),
+            segment.segment_id,
+            segment.track_id,
+            segment.segment_seq,
+            segment.name,
+            segment.state,
+            segment.trail_class,
+            segment.surface_class,
+            segment.tracktype,
+            segment.length_m,
+            segment.elev_min_m,
+            segment.elev_max_m,
+            segment.max_slope_deg,
+            segment.sustained_slope_deg,
+            segment.is_steep_highlight,
+            segment.is_above_snowline,
+            segment.waterway_crossing_count,
+            segment.has_perennial_crossing,
+            segment.is_4wd_only,
+            segment.access_status,
+            segment.has_gate_barrier,
+            segment.primary_source,
+            segment.has_osm_source,
+            segment.updated_at.label("seg_updated_at"),
+            func.ST_AsGeoJSON(segment.geom).label("geom_json"),
             TrackSegmentGrade.baseline_grade,
             TrackSegmentGrade.baseline_score,
             TrackSegmentGrade.effective_grade,
@@ -826,19 +853,16 @@ def get_corridor_tracks_geojson(
             TrackSegmentGrade.live_breakdown,
             TrackSegmentGrade.rainfall_context,
         )
-        .outerjoin(TrackSegmentGrade, TrackSegment.segment_id == TrackSegmentGrade.segment_id)
-        .where(TrackSegment.is_active.is_(True))
+        .outerjoin(TrackSegmentGrade, segment.segment_id == TrackSegmentGrade.segment_id)
     )
-    if state:
-        stmt = stmt.where(TrackSegment.state == state)
-    if grade:
-        stmt = stmt.where(TrackSegmentGrade.effective_grade == grade)
-    if parsed_bbox is not None:
-        min_lon, min_lat, max_lon, max_lat = parsed_bbox
-        env = func.ST_MakeEnvelope(min_lon, min_lat, max_lon, max_lat, 4326)
-        stmt = stmt.where(func.ST_Intersects(TrackSegment.geom, env))
-
-    stmt = stmt.order_by(TrackSegment.track_id, TrackSegment.segment_seq).limit(limit)
+    if parsed_bbox is None:
+        stmt = stmt.where(segment.is_active == true())
+        if state:
+            stmt = stmt.where(segment.state == state)
+        if grade:
+            stmt = stmt.where(TrackSegmentGrade.effective_grade == grade)
+        stmt = stmt.limit(limit)
+    stmt = stmt.order_by(segment.track_id, segment.segment_seq)
     rows = db.execute(stmt).all()
 
     etag_hasher = hashlib.sha256()
