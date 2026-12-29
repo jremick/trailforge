@@ -141,6 +141,10 @@ def _build_consent_security_headers(redirect_uri: str | None = None) -> dict[str
     """
     redirect_origin = _origin_from_redirect_uri(redirect_uri)
     form_action = f"'self' {redirect_origin}" if redirect_origin else "'self'"
+    # Cursor registers www but issues a 308 to the apex. Only this validated
+    # callback needs the second hop. Keep the registered URI unchanged for PKCE.
+    if redirect_uri == "https://www.cursor.com/agents/mcp/oauth/callback":
+        form_action += " https://cursor.com/agents/mcp/oauth/callback"
     return {
         "X-Frame-Options": "DENY",
         "Content-Security-Policy": (

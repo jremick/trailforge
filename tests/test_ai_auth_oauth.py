@@ -775,7 +775,20 @@ def test_oauth_discovery_cors_and_feature_toggles(
     get_settings.cache_clear()
 
 
+@pytest.mark.parametrize(
+    ("redirect_uri", "form_targets"),
+    [
+        ("https://claude.ai/api/mcp/auth_callback", "https://claude.ai"),
+        (
+            "https://www.cursor.com/agents/mcp/oauth/callback",
+            "https://www.cursor.com https://cursor.com/agents/mcp/oauth/callback",
+        ),
+        ("https://www.cursor.com/another/path", "https://www.cursor.com"),
+    ],
+)
 def test_full_oauth21_pkce_dcr_rotation_reuse_revoke_and_grants(
+    redirect_uri: str,
+    form_targets: str,
     sqlite_db: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -805,7 +818,6 @@ def test_full_oauth21_pkce_dcr_rotation_reuse_revoke_and_grants(
         assert bad_reg.json()["error"] == "invalid_redirect_uri"
 
         # 2. DCR registers public PKCE client (with XSS payload in name to verify HTML escaping!)
-        redirect_uri = "https://claude.ai/api/mcp/auth_callback"
         reg_resp = client.post(
             "/api/oauth/register",
             json={
@@ -846,7 +858,7 @@ def test_full_oauth21_pkce_dcr_rotation_reuse_revoke_and_grants(
                 "/api/oauth/authorize",
                 params={
                     "client_id": client_id,
-                    "redirect_uri": "https://claude.ai/api/mcp/auth_callback?extra=1",
+                    "redirect_uri": redirect_uri + "?extra=1",
                     "response_type": "code",
                     "scope": "trailforge:read",
                     "code_challenge": code_challenge,
@@ -904,7 +916,7 @@ def test_full_oauth21_pkce_dcr_rotation_reuse_revoke_and_grants(
         assert consent_page.headers["x-frame-options"] == "DENY"
         consent_csp = consent_page.headers["content-security-policy"]
         assert "frame-ancestors 'none'" in consent_csp
-        assert "form-action 'self' https://claude.ai;" in consent_csp
+        assert f"form-action 'self' {form_targets};" in consent_csp
         assert user.email in consent_page.text
         read_permission = "Read your rigs, saved routes, pins, favorites &amp; trip summaries"
         assert read_permission in consent_page.text
@@ -918,7 +930,7 @@ def test_full_oauth21_pkce_dcr_rotation_reuse_revoke_and_grants(
         assert signed_in_get.headers["x-frame-options"] == "DENY"
         signed_in_csp = signed_in_get.headers["content-security-policy"]
         assert "frame-ancestors 'none'" in signed_in_csp
-        assert "form-action 'self' https://claude.ai;" in signed_in_csp
+        assert f"form-action 'self' {form_targets};" in signed_in_csp
 
         # 8. Tampered CSRF token on consent POST rejected (403)
         tampered_post = client.post(
@@ -943,6 +955,8 @@ def test_full_oauth21_pkce_dcr_rotation_reuse_revoke_and_grants(
             },
         )
         assert deny_resp.status_code == 302
+        assert deny_resp.headers["location"].split("?", 1)[0] == redirect_uri
+        assert deny_resp.headers["content-security-policy"] == consent_csp
         deny_q = parse_qs(urlsplit(deny_resp.headers["location"]).query)
         assert deny_q["error"] == ["access_denied"]
         assert deny_q["state"] == [state]
@@ -958,6 +972,8 @@ def test_full_oauth21_pkce_dcr_rotation_reuse_revoke_and_grants(
             },
         )
         assert approve_resp.status_code == 302
+        assert approve_resp.headers["location"].split("?", 1)[0] == redirect_uri
+        assert approve_resp.headers["content-security-policy"] == consent_csp
         approve_q = parse_qs(urlsplit(approve_resp.headers["location"]).query)
         auth_code = approve_q["code"][0]
         assert auth_code.startswith(OAUTH_CODE_PREFIX)
